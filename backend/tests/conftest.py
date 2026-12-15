@@ -45,6 +45,17 @@ def _bootstrap_test_env() -> None:
     if not os.environ.get("ENCRYPTION_KEY"):
         os.environ["ENCRYPTION_KEY"] = Fernet.generate_key().decode()
 
+    os.environ.setdefault("AURA_APP_DB_PASSWORD", "aura_app_ci_test")
+    db_url = os.environ.get("DATABASE_URL", "")
+    if db_url and db_url.rsplit("/", 1)[-1].endswith("_test") and "aura_app@" not in db_url:
+        os.environ.setdefault("MIGRATION_DATABASE_URL", db_url)
+        app_pwd = os.environ["AURA_APP_DB_PASSWORD"]
+        os.environ["DATABASE_URL"] = db_url.replace(
+            "postgresql+asyncpg://aura:aura@",
+            f"postgresql+asyncpg://aura_app:{app_pwd}@",
+            1,
+        )
+
 
 _bootstrap_test_env()
 
@@ -71,7 +82,8 @@ def _verify_ci_services() -> None:
     from sqlalchemy.ext.asyncio import create_async_engine
 
     async def check_postgres() -> None:
-        engine = create_async_engine(os.environ["DATABASE_URL"], pool_pre_ping=True)
+        pg_url = os.environ.get("MIGRATION_DATABASE_URL") or os.environ["DATABASE_URL"]
+        engine = create_async_engine(pg_url, pool_pre_ping=True)
         try:
             async with engine.connect() as conn:
                 await conn.execute(text("SELECT 1"))
@@ -90,27 +102,70 @@ def _verify_ci_services() -> None:
         pytest.exit(f"CI=true: Redis unreachable ({type(exc).__name__})", returncode=1)
 
 
+def _alembic_upgrade_head() -> None:
+    from db_migrate import upgrade_head
+
+    upgrade_head()
+    _reload_database_module()
+
+
+def _reload_database_module() -> None:
+    """Recreate the async engine after schema reset (avoids stale asyncpg pools on Windows)."""
+    import importlib
+    import asyncio
+
+    import database
+
+    try:
+        asyncio.run(database.engine.dispose())
+    except Exception:  # noqa: BLE001
+        pass
+    importlib.reload(database)
+
+
 def pytest_configure(config: pytest.Config) -> None:
     _assert_test_database()
     if _is_ci():
         _verify_ci_services()
+    _alembic_upgrade_head()
 
 
-async def _drop_all_tables() -> None:
-    from database import engine
-    from models import Base
+def _drop_test_schema_sync() -> None:
+    import psycopg
+    from sqlalchemy.engine.url import make_url
 
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.drop_all)
-    await engine.dispose()
+    owner_url = os.environ.get("MIGRATION_DATABASE_URL")
+    if not owner_url:
+        raise RuntimeError("MIGRATION_DATABASE_URL is required to reset the *_test schema")
+    parsed = make_url(owner_url.replace("postgresql+asyncpg://", "postgresql://"))
+    conninfo = (
+        f"host={parsed.host} port={parsed.port or 5432} dbname={parsed.database} "
+        f"user={parsed.username} password={parsed.password or ''}"
+    )
+    with psycopg.connect(conninfo, autocommit=True) as conn:
+        conn.execute("DROP SCHEMA IF EXISTS public CASCADE")
+        conn.execute("CREATE SCHEMA public")
+        conn.execute("GRANT ALL ON SCHEMA public TO PUBLIC")
+        if parsed.username:
+            conn.execute(f'GRANT ALL ON SCHEMA public TO "{parsed.username}"')
+        conn.execute(
+            """
+            DO $$
+            BEGIN
+              IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'aura_app') THEN
+                GRANT ALL ON SCHEMA public TO aura_app;
+              END IF;
+            END$$;
+            """
+        )
 
 
-@pytest_asyncio.fixture
-async def reset_test_schema():
-    """Drop all tables on the *_test database only (never touches non-test DBs)."""
-    await _drop_all_tables()
+@pytest.fixture
+def reset_test_schema():
+    """Per-test reset: drop schema and re-apply migrations (bootstrap tests need a clean DB)."""
+    _drop_test_schema_sync()
+    _alembic_upgrade_head()
     yield
-    await _drop_all_tables()
 
 
 @pytest.fixture(autouse=True)

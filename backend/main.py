@@ -30,6 +30,9 @@ async def lifespan(_: FastAPI):
     import logging
     logger = logging.getLogger("aura_cx.startup")
     try:
+        from db_migrate import upgrade_head
+
+        upgrade_head()
         await init_db()
         logger.info("✅ Database initialized successfully.")
     except Exception as exc:  # noqa: BLE001

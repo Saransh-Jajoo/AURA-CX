@@ -46,13 +46,18 @@ jobs:
         working-directory: backend
         env:
           CI: "true"
+          ENVIRONMENT: development
+          USE_MOCK_DATA: "true"
           DATABASE_URL: postgresql+asyncpg://aura:aura@localhost:5432/aura_cx_test
+          MIGRATION_DATABASE_URL: postgresql+asyncpg://aura:aura@localhost:5432/aura_cx_test
+          AURA_APP_DB_PASSWORD: aura_app_ci_test
           REDIS_PASSWORD: ""
           REDIS_URL: redis://localhost:6379/0
           CELERY_BROKER_URL: redis://localhost:6379/1
           CELERY_RESULT_BACKEND: redis://localhost:6379/2
         run: |
-          python -m pytest -q
+          python -m alembic upgrade head
+          python -m pytest -q --timeout=120
 
   frontend-build:
     runs-on: ubuntu-latest

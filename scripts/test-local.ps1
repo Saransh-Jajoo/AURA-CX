@@ -142,6 +142,8 @@ function Ensure-Venv {
 function Set-CiTestEnv {
     $env:CI = "true"
     $env:DATABASE_URL = "postgresql+asyncpg://${PostgresUser}:${PostgresPassword}@localhost:${PostgresPort}/${TestDb}"
+    $env:MIGRATION_DATABASE_URL = $env:DATABASE_URL
+    $env:AURA_APP_DB_PASSWORD = "aura_app_ci_test"
     $env:REDIS_PASSWORD = ""
     $env:REDIS_URL = "redis://localhost:${RedisPort}/0"
     $env:CELERY_BROKER_URL = "redis://localhost:${RedisPort}/1"
