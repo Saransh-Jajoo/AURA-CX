@@ -50,4 +50,4 @@ async def test_fresh_database_upgrade_head(reset_test_schema):
 
     async with engine.connect() as conn:
         version = await conn.scalar(text("SELECT version_num FROM alembic_version"))
-    assert version == "9f5883a73c7e"
+    assert version == "a1b2c3d4e5f6"

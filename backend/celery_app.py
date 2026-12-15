@@ -204,66 +204,16 @@ def poll_social_mentions(self):
 def process_ingestion_event(self, event_id: str):
     """Process a queued webhook ingestion event (no LLM on HTTP path)."""
     import asyncio
-    from database import SessionLocal, engine, set_tenant_context
 
-    async def _run() -> dict:
-        from datetime import datetime, timezone
-
-        from sqlalchemy import select
-
-        from models import IngestionEvent, IntegrationSource
-        from routers.ingestion import WebhookPayload, process_webhook_payload
-
-        async with SessionLocal() as session:
-            event = await session.get(IngestionEvent, event_id)
-            if event is None:
-                return {"error": "event_not_found"}
-            await set_tenant_context(session, event.tenant_id)
-            if event.status in {"completed", "processing"}:
-                return {"status": event.status, "event_id": event_id}
-
-            event.status = "processing"
-            await session.commit()
-
-            source = await session.get(IntegrationSource, event.source_id)
-            if source is None:
-                event.status = "failed"
-                event.error_message = "source_missing"
-                await session.commit()
-                return {"status": "failed", "event_id": event_id}
-
-            payload = WebhookPayload(**event.payload_json)
-            try:
-                ticket = await process_webhook_payload(
-                    session=session,
-                    tenant_id=event.tenant_id,
-                    channel=event.channel,
-                    payload=payload,
-                    sources=[source],
-                )
-                event.status = "completed"
-                event.ticket_id = ticket.id
-                event.processed_at = datetime.now(timezone.utc)
-                await session.commit()
-                return {"status": "completed", "event_id": event_id, "ticket_id": ticket.id}
-            except Exception as exc:  # noqa: BLE001
-                event.retry_count += 1
-                event.error_message = str(exc)[:1000]
-                if event.retry_count >= self.max_retries:
-                    event.status = "dead_letter"
-                    await session.commit()
-                    return {"status": "dead_letter", "event_id": event_id}
-                event.status = "failed"
-                await session.commit()
-                raise
+    from services.ingestion_worker import process_ingestion_event_async
 
     try:
-        return asyncio.run(_run())
+        return asyncio.run(
+            process_ingestion_event_async(event_id, max_retries=self.max_retries)
+        )
     except Exception as exc:
         countdown = min(600, 2 ** self.request.retries * 30)
         raise self.retry(exc=exc, countdown=countdown) from exc
-    finally:
-        asyncio.run(engine.dispose())
 
 
 # ── Dead Letter Queue Handler ─────────────────────────────────

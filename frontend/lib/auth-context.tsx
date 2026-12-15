@@ -37,20 +37,25 @@ function readCookie(name: string): string | null {
   return match ? decodeURIComponent(match[1]) : null;
 }
 
+function csrfHeaders(): HeadersInit {
+  const csrf = readCookie("aura_csrf");
+  const h: Record<string, string> = { "Content-Type": "application/json" };
+  if (csrf) h["X-CSRF-Token"] = csrf;
+  return h;
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const readStoredAuth = () => {
     if (typeof window === "undefined") {
       return { user: null as User | null, token: null as string | null, loading: true };
     }
-    const saved = localStorage.getItem("aura_token") || readCookie("aura_token");
-    const savedUser = localStorage.getItem("aura_user");
-    if (saved && savedUser) {
+    const savedUser = sessionStorage.getItem("aura_user");
+    const mirror = readCookie("aura_token");
+    if (savedUser && mirror) {
       try {
-        return { user: JSON.parse(savedUser) as User, token: saved, loading: false };
+        return { user: JSON.parse(savedUser) as User, token: mirror, loading: false };
       } catch {
-        localStorage.removeItem("aura_token");
-        localStorage.removeItem("aura_refresh_token");
-        localStorage.removeItem("aura_user");
+        sessionStorage.removeItem("aura_user");
       }
     }
     return { user: null as User | null, token: null as string | null, loading: false };
@@ -64,27 +69,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const raf = requestAnimationFrame(() => setAuth(readStoredAuth()));
-    // Attempt silent refresh if refresh token exists but no access token
     const tryRefresh = async () => {
       if (typeof window === "undefined") return;
-      const refresh = localStorage.getItem("aura_refresh_token");
-      const access = localStorage.getItem("aura_token");
-      if (refresh && !access) {
+      if (!readCookie("aura_token") && readCookie("aura_refresh")) {
         try {
           const res = await fetch(`${API_BASE}/api/v1/auth/refresh`, {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ refresh_token: refresh }),
+            credentials: "include",
+            headers: csrfHeaders(),
+            body: "{}",
           });
           if (res.ok) {
             const data = await res.json();
-            setAuth({ user: data.user, token: data.access_token, loading: false });
-            localStorage.setItem("aura_token", data.access_token);
-            localStorage.setItem("aura_refresh_token", data.refresh_token);
-            localStorage.setItem("aura_user", JSON.stringify(data.user));
-          } else {
-            // cleanup invalid refresh
-            localStorage.removeItem("aura_refresh_token");
+            sessionStorage.setItem("aura_user", JSON.stringify(data.user));
+            setAuth({ user: data.user, token: readCookie("aura_token"), loading: false });
           }
         } catch {
           // ignore network errors
@@ -102,6 +100,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const res = await fetch(`${API_BASE}/api/v1/auth/login`, {
       method: "POST",
+      credentials: "include",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: form.toString(),
     });
@@ -111,28 +110,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
 
     const data = await res.json();
-    setAuth({ user: data.user, token: data.access_token, loading: false });
-    localStorage.setItem("aura_token", data.access_token);
-    localStorage.setItem("aura_refresh_token", data.refresh_token);
-    localStorage.setItem("aura_user", JSON.stringify(data.user));
-    document.cookie = `aura_token=${data.access_token}; path=/; max-age=${8 * 3600}; SameSite=Lax`;
+    sessionStorage.setItem("aura_user", JSON.stringify(data.user));
+    setAuth({ user: data.user, token: readCookie("aura_token"), loading: false });
   }, []);
 
   const logout = useCallback(() => {
-    const refreshToken = localStorage.getItem("aura_refresh_token");
-    const accessToken = localStorage.getItem("aura_token");
-    if (refreshToken && accessToken) {
-      fetch(`${API_BASE}/api/v1/auth/logout`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
-        body: JSON.stringify({ refresh_token: refreshToken }),
-      }).catch(() => undefined);
-    }
+    fetch(`${API_BASE}/api/v1/auth/logout`, {
+      method: "POST",
+      credentials: "include",
+      headers: csrfHeaders(),
+      body: "{}",
+    }).catch(() => undefined);
     setAuth({ user: null, token: null, loading: false });
-    localStorage.removeItem("aura_token");
-    localStorage.removeItem("aura_refresh_token");
-    localStorage.removeItem("aura_user");
-    document.cookie = "aura_token=; path=/; max-age=0; SameSite=Lax";
+    sessionStorage.removeItem("aura_user");
   }, []);
 
   return <AuthContext.Provider value={{ user, token, loading, login, logout }}>{children}</AuthContext.Provider>;

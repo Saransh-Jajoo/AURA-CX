@@ -153,8 +153,29 @@ class Settings(BaseSettings):
     def ai_fallback_order_list(self) -> list[str]:
         return [provider.strip().lower() for provider in self.AI_FALLBACK_ORDER.split(",") if provider.strip()]
 
+    def validate_llm_environment(self) -> None:
+        """Fail fast on unsafe mock/placeholder keys outside local development."""
+        env = self.ENVIRONMENT.lower()
+        if env in {"production", "staging"}:
+            if self.USE_MOCK_DATA:
+                raise ValueError("USE_MOCK_DATA must be false in production and staging")
+            key_fields = (
+                "GEMINI_API_KEY",
+                "OPENAI_API_KEY",
+                "ANTHROPIC_API_KEY",
+                "MISTRAL_API_KEY",
+                "OPENROUTER_API_KEY",
+                "SELF_HOSTED_AI_API_KEY",
+            )
+            for name in key_fields:
+                raw = (getattr(self, name) or "").strip()
+                if raw.lower() == "mock":
+                    raise ValueError(f"{name} cannot be the placeholder value 'mock' when ENVIRONMENT={env}")
+
     @model_validator(mode="after")
     def validate_production_security(self) -> "Settings":
+        if self.ENVIRONMENT.lower() in {"production", "staging"}:
+            self.validate_llm_environment()
         if self.ENVIRONMENT.lower() == "production" and not self.USE_MOCK_DATA:
             missing = [
                 name for name in ("SECRET_KEY", "WEBHOOK_SIGNING_SECRET", "ENCRYPTION_KEY", "REDIS_PASSWORD")

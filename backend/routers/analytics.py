@@ -435,11 +435,10 @@ async def get_ai_recommendations(
     total = len(recent_tickets)
 
     # Try Gemini — fall back to rule-based if no key
-    if cfg.GEMINI_API_KEY:
+    if cfg.GEMINI_API_KEY or cfg.ENVIRONMENT.lower() == "development":
         try:
-            import google.generativeai as genai
-            genai.configure(api_key=cfg.GEMINI_API_KEY)
-            model = genai.GenerativeModel(cfg.GEMINI_MODEL)
+            from services.ai_service import _extract_json
+            from services.llm_gateway import generate as gateway_generate
 
             prompt = f"""You are a customer experience analyst. Based on this data from the last 7 days:
 
@@ -452,10 +451,18 @@ Generate 4 specific, actionable improvement recommendations to reduce complaints
 Format as JSON array with fields: title (short), detail (1-2 sentences with specific numbers), impact (high/medium/low), category (billing/product/process/communication).
 Return ONLY the JSON array, no markdown."""
 
-            response = model.generate_content(prompt)
+            result = await gateway_generate(prompt, operation="analytics_recommendations", response_json=True)
             import json
-            recs = json.loads(response.text.strip())
-            return {"recommendations": recs, "source": "ai", "data_points": total}
+
+            recs = json.loads(result.text)
+            if isinstance(recs, dict) and "recommendations" in recs:
+                recs = recs["recommendations"]
+            return {
+                "recommendations": recs,
+                "source": "mock" if result.mock else "ai",
+                "data_points": total,
+                "correlation_id": result.correlation_id,
+            }
         except Exception:  # noqa: BLE001
             pass
 

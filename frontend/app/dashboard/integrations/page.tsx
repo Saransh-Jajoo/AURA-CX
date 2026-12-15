@@ -41,7 +41,7 @@ interface SetupGuideStep {
   link?: string;
 }
 
-type PlatformKey = "x" | "reddit" | "gmail" | "threads";
+type PlatformKey = "gmail" | "web_form" | "x" | "reddit" | "threads";
 
 type IntegrationTab = {
   id: "connect" | "monitor";
@@ -84,6 +84,18 @@ const PLATFORM_META: Record<string, {
       { name: "identifier", label: "Subreddit", type: "text", placeholder: "r/YourSubreddit", hint: "The subreddit to monitor (e.g. r/acme_help)" },
     ],
   },
+  web_form: {
+    icon: Globe,
+    label: "Web Form",
+    color: "text-[var(--accent-teal)]",
+    bgColor: "bg-[var(--accent-teal)]/10",
+    borderColor: "border-[var(--accent-teal)]/25",
+    placeholder: "forms.example.com",
+    sourceLabel: "Form host",
+    sourceFields: [
+      { name: "identifier", label: "Form identifier", type: "text", placeholder: "contact-form", hint: "Identifier used in webhook routing" },
+    ],
+  },
   gmail: {
     icon: Mail,
     label: "Gmail / Email",
@@ -95,6 +107,16 @@ const PLATFORM_META: Record<string, {
     sourceFields: [
       { name: "identifier", label: "Email Address", type: "email", placeholder: "support@company.com", hint: "The email inbox to monitor for customer messages" },
     ],
+  },
+  threads: {
+    icon: AtSign,
+    label: "Threads (disabled)",
+    color: "text-[var(--text-muted)]",
+    bgColor: "bg-[var(--border-subtle)]",
+    borderColor: "border-[var(--border-subtle)]",
+    placeholder: "disabled",
+    sourceLabel: "Threads",
+    sourceFields: [],
   },
 };
 
@@ -111,6 +133,11 @@ const SETUP_GUIDES: Record<PlatformKey, SetupGuideStep[]> = {
     { step: 2, title: "Create a script app", desc: "Click 'Create App', set type to 'script', and note the redirect URI." },
     { step: 3, title: "Copy Client ID & Secret", desc: "The Client ID is under the app name; click 'edit' to see the Secret." },
     { step: 4, title: "Paste credentials below", desc: "Enter Client ID, Client Secret, and a User-Agent string (e.g. 'myapp/1.0')." },
+  ],
+  web_form: [
+    { step: 1, title: "Create integration source", desc: "Add a Web Form source with a unique identifier for your hosted form." },
+    { step: 2, title: "Copy webhook URL", desc: "Use the per-source webhook path and signing secret from the integration card." },
+    { step: 3, title: "POST signed payloads", desc: "Send JSON complaints with X-Aura-Webhook-Signature HMAC headers." },
   ],
   gmail: [
     { step: 1, title: "Enable 2-Step Verification", desc: "Go to your Google Account → Security → 2-Step Verification and turn it on.", link: "https://myaccount.google.com/security" },
@@ -466,8 +493,13 @@ function MonitorSourcesTab() {
   const [error, setError] = useState("");
 
   const authHeaders = (): Record<string, string> => {
-    const token = typeof window !== "undefined" ? localStorage.getItem("aura_token") : null;
-    return token ? { Authorization: `Bearer ${token}`, "Content-Type": "application/json" } : { "Content-Type": "application/json" };
+    const csrf =
+      typeof document !== "undefined"
+        ? document.cookie.match(/(?:^|;\s*)aura_csrf=([^;]+)/)?.[1]
+        : null;
+    const h: Record<string, string> = { "Content-Type": "application/json" };
+    if (csrf) h["X-CSRF-Token"] = decodeURIComponent(csrf);
+    return h;
   };
 
   const load = useCallback(() => {

@@ -66,7 +66,22 @@ class StatusTransitionRequest(BaseModel):
     @classmethod
     def validate_status(cls, value: str) -> str:
         value = value.lower().strip()
-        allowed = {"new", "in_progress", "awaiting_reply", "escalated", "resolved", "reopened", "closed", "ignored"}
+        allowed = {
+            "new",
+            "in_progress",
+            "awaiting_reply",
+            "escalated",
+            "approved",
+            "sending",
+            "sent",
+            "failed",
+            "not_sent",
+            "resolved",
+            "reopened",
+            "closed",
+            "ignored",
+            "rejected",
+        }
         if value not in allowed:
             raise ValueError(f"status must be one of {sorted(allowed)}")
         return value
@@ -345,10 +360,31 @@ async def approve_ticket(
     response_text = (body.response_text if body and body.response_text else ticket.ai_draft or "").strip()
     if not response_text:
         raise HTTPException(status_code=400, detail="No AI draft or response text available to send")
+    from services.audit_log import write_audit
+    from services.ticket_state import IllegalTicketTransition, assert_transition
+
     previous = ticket.status
+    try:
+        assert_transition(previous, "approved")
+    except IllegalTicketTransition as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     ticket.ai_draft = response_text
+    corr = (ticket.event_metadata or {}).get("correlation_id")
+    ticket.status = "approved"
+    await write_audit(
+        session,
+        tenant_id=ticket.tenant_id,
+        user_id=user.id,
+        action="ticket.approved",
+        resource_type="ticket",
+        resource_id=ticket.id,
+        correlation_id=corr,
+        previous_state={"status": previous},
+        new_state={"status": "approved"},
+    )
+    ticket.status = "sending"
     notification_sent = await _dispatch_email_resolution(session, ticket=ticket, user=user, response_text=response_text)
-    ticket.status = "resolved"
+    ticket.status = "sent" if notification_sent else "failed"
     # FIX: actually record when the ticket was resolved (was missing before)
     ticket.resolved_at = datetime.now(timezone.utc)
     ticket.resolved_by = user.id
@@ -369,11 +405,28 @@ async def approve_ticket(
         event_type="hitl.approved",
         previous_status=previous,
         new_status=ticket.status,
-        metadata={"notification_channel": "email", "notification_sent": notification_sent},
+        metadata={"notification_channel": "email", "notification_sent": notification_sent, "dispatch_status": ticket.status},
+    )
+    await write_audit(
+        session,
+        tenant_id=ticket.tenant_id,
+        user_id=user.id,
+        action="ticket.dispatch",
+        resource_type="ticket",
+        resource_id=ticket.id,
+        correlation_id=corr,
+        new_state={"status": ticket.status, "sent": notification_sent},
     )
     await session.commit()
     await manager.broadcast(ticket.tenant_id, {"type": "ticket_updated", "ticket": ticket_to_dict(ticket)})
-    return {"ticket_id": ticket.id, "status": "approved", "action": "dispatched", "rlhf_signal": "positive", "notification_sent": notification_sent}
+    return {
+        "ticket_id": ticket.id,
+        "status": ticket.status,
+        "action": "dispatched",
+        "rlhf_signal": "positive",
+        "notification_sent": notification_sent,
+        "correlation_id": corr,
+    }
 
 
 @router.post("/tickets/{ticket_id}/edit")

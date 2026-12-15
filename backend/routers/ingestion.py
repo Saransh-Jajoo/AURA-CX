@@ -14,7 +14,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings
-from database import get_session
+from database import OwnerSessionLocal, get_session
 from models import CustomerProfile, EmailVerificationToken, IngestionEvent, IntegrationSource, TenantConfig, Ticket, User
 from services.webhook_secrets import signing_secret_for_source
 from routers.integrations import verify_webhook_source
@@ -208,18 +208,49 @@ async def process_webhook_payload(
         raise HTTPException(status_code=403, detail="Webhook did not match any active tenant listener")
 
     scrubbed = scrub_text(payload.raw_content)
+    from services.llm_gateway import new_correlation_id
+
+    correlation_id = (payload.metadata or {}).get("correlation_id") or new_correlation_id("ing")
+    from services.llm_gateway import LLMGatewayError
+
     try:
-        classification = await ai_service.classify_ticket(scrubbed["cleaned_text"], channel)
+        classification = await ai_service.classify_ticket(
+            scrubbed["cleaned_text"], channel, correlation_id=correlation_id
+        )
+    except LLMGatewayError as exc:
+        classification = {
+            "intent": "classification_failed",
+            "severity": "medium",
+            "sentiment": "unknown",
+            "sentiment_score": 0.0,
+            "confidence": 0.0,
+            "product": payload.product or "unspecified",
+        }
+        payload.metadata = {
+            **(payload.metadata or {}),
+            "llm_classification_error": str(exc)[:500],
+        }
     except Exception as exc:  # noqa: BLE001
         classification = _fallback_ticket_classification(scrubbed["cleaned_text"])
         payload.metadata = {
             **(payload.metadata or {}),
             "classification_fallback": str(exc)[:500],
         }
+    embedding_model: str | None = None
+    embedding_dimensions: int | None = None
     try:
-        embedding = await ai_service.embed_text(scrubbed["cleaned_text"])
+        embed_rec = await ai_service.embed_for_index(scrubbed["cleaned_text"], correlation_id=correlation_id)
+        embedding = embed_rec.vector
+        embedding_model = embed_rec.model
+        embedding_dimensions = embed_rec.dimensions
+    except LLMGatewayError as exc:
+        embedding = []
+        payload.metadata = {
+            **(payload.metadata or {}),
+            "llm_embedding_error": str(exc)[:500],
+        }
     except Exception as exc:  # noqa: BLE001
-        embedding = [0.0] * 768
+        embedding = []
         payload.metadata = {
             **(payload.metadata or {}),
             "embedding_fallback": str(exc)[:500],
@@ -262,10 +293,13 @@ async def process_webhook_payload(
         pii_report=scrubbed["pii_report"],
         toxicity_score=scrubbed["toxicity_score"],
         embedding=embedding,
+        embedding_model=embedding_model,
+        embedding_dimensions=embedding_dimensions,
         requires_email_verification=requires_verification,
         email_verified=profile.email_verified,
         event_metadata={
             "external_id": payload.external_id,
+            "correlation_id": correlation_id,
             "received_at": datetime.now(timezone.utc).isoformat(),
             "source_match_count": len(sources),
             "identity_resolution": identity,
@@ -300,13 +334,19 @@ async def process_webhook_payload(
         ticket.ai_draft = draft["draft"]
         ticket.confidence = max(ticket.confidence, float(draft.get("confidence") or 0.0))
         ticket.rag_sources = draft.get("rag_sources") or []
+    except LLMGatewayError as exc:
+        ticket.event_metadata = {
+            **(ticket.event_metadata or {}),
+            "llm_draft_error": str(exc)[:500],
+            "llm_draft_status": "failed",
+        }
     except Exception as exc:  # noqa: BLE001
         ticket.event_metadata = {
             **(ticket.event_metadata or {}),
             "draft_generation_error": str(exc)[:500],
         }
     await session.commit()
-    await session.refresh(ticket)
+    ticket = await session.get(Ticket, ticket.id) or ticket
     
     # Send verification email if this is a new email user
     if ticket.requires_email_verification and profile.email:
@@ -372,7 +412,8 @@ async def ingest_webhook_by_source(
 ):
     """Accept signed webhook for a specific integration source (tenant derived from source, not URL)."""
     body = await request.body()
-    source = await session.get(IntegrationSource, source_id)
+    async with OwnerSessionLocal() as owner_session:
+        source = await owner_session.get(IntegrationSource, source_id)
     if source is None or not source.active:
         raise HTTPException(status_code=404, detail="Unknown or inactive integration source")
 

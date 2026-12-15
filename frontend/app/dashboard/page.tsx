@@ -57,7 +57,7 @@ function ConfidenceRing({ value, size = 36 }: { value: number; size?: number }) 
     value > 0.7  ? "var(--accent-amber)"   :
                     "var(--accent-rose)";
   return (
-    <div className="relative inline-flex items-center justify-center" style={{ width: size, height: size }}>
+    <div className="relative inline-flex items-center justify-center" style={{ width: size, height: size } as React.CSSProperties}>
       <svg width={size} height={size} className="-rotate-90">
         <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="var(--border-subtle)" strokeWidth={2} />
         <circle
@@ -362,6 +362,7 @@ export default function CommandCenterPage() {
     awaiting_reply: [],
     resolved: [],
     escalated: [],
+    ignored: [],
   };
   filtered.forEach((t) => {
     const status = (t.status as TicketStatus) || "new";

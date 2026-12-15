@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from database import get_session
 from models import AuditEvent, KBGapLog, KnowledgeDocument, User
 from security import assert_tenant, require_roles
-from services.ai_service import AIConfigurationError, embed_text
+from services.ai_service import AIConfigurationError, embed_for_index, embed_text
 from services.vector_store import upsert_vector
 
 router = APIRouter()
@@ -161,7 +161,7 @@ async def create_document(
     """Create a new knowledge base document with embedding."""
     tenant_id = assert_tenant(user, None)
     try:
-        embedding = await embed_text(f"{body.title}\n\n{body.body}")
+        embed_rec = await embed_for_index(f"{body.title}\n\n{body.body}")
     except AIConfigurationError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
@@ -174,7 +174,9 @@ async def create_document(
         doc_type=body.doc_type,
         source_uri=body.source_uri,
         source_metadata=body.metadata,
-        embedding=embedding,
+        embedding=embed_rec.vector,
+        embedding_model=embed_rec.model,
+        embedding_dimensions=embed_rec.dimensions,
         created_by=user.id,
         last_indexed_at=datetime.now(timezone.utc),
     )
@@ -197,8 +199,10 @@ async def create_document(
         tenant_id=tenant_id,
         bucket="knowledge",
         vector_id=doc.id,
-        vector=embedding,
+        vector=embed_rec.vector,
         metadata={"title": doc.title, "source_uri": doc.source_uri or "", "category": doc.category, "body": doc.body[:4000]},
+        embedding_model=embed_rec.model,
+        embedding_dimensions=embed_rec.dimensions,
     )
 
     return {"status": "created", "document": _doc_summary(doc)}

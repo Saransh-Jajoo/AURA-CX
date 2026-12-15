@@ -311,6 +311,8 @@ class Ticket(Base):
     ai_draft: Mapped[str | None] = mapped_column(Text)
     rag_sources: Mapped[list[dict]] = mapped_column(JSON, default=list, nullable=False)
     embedding: Mapped[list[float]] = mapped_column(JSON, default=list, nullable=False)
+    embedding_model: Mapped[str | None] = mapped_column(String(128))
+    embedding_dimensions: Mapped[int | None] = mapped_column(Integer)
     event_metadata: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
     # Email verification (for email channel tickets)
     requires_email_verification: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
@@ -355,6 +357,8 @@ class KnowledgeDocument(Base):
     source_uri: Mapped[str | None] = mapped_column(String(1024))
     body: Mapped[str] = mapped_column(Text, nullable=False)
     embedding: Mapped[list[float]] = mapped_column(JSON, default=list, nullable=False)
+    embedding_model: Mapped[str | None] = mapped_column(String(128))
+    embedding_dimensions: Mapped[int | None] = mapped_column(Integer)
     source_metadata: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
     # Versioning & lifecycle
     version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)

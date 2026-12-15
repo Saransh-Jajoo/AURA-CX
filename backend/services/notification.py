@@ -75,7 +75,7 @@ async def _send_email(
         logger.warning("SMTP not configured — skipping email to %s", address)
         # In dev: just log the message
         logger.info("DEV EMAIL to %s:\nSubject: %s\n%s", address, subject, text_body)
-        return settings.ENVIRONMENT.lower() != "production" or settings.USE_MOCK_DATA
+        return False
 
     try:
         msg = MIMEMultipart("alternative")
@@ -105,7 +105,7 @@ async def _send_whatsapp(*, phone: str, body: str, delivery_config: dict[str, An
     if not twilio_sid or not twilio_token or not twilio_phone:
         logger.warning("Twilio not configured — skipping WhatsApp to %s", phone)
         logger.info("DEV WHATSAPP to %s:\n%s", phone, body)
-        return settings.ENVIRONMENT.lower() != "production" or settings.USE_MOCK_DATA
+        return False
 
     try:
         from twilio.rest import Client  # type: ignore

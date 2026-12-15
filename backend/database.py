@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import os
+
 import bcrypt
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from starlette.requests import Request
 
 from config import settings
 from models import Tenant, User
@@ -13,6 +16,10 @@ from models import Tenant, User
 
 engine = create_async_engine(settings.DATABASE_URL, pool_pre_ping=True)
 SessionLocal = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+_owner_url = os.environ.get("MIGRATION_DATABASE_URL") or settings.DATABASE_URL
+owner_engine = create_async_engine(_owner_url, pool_pre_ping=True)
+OwnerSessionLocal = async_sessionmaker(owner_engine, class_=AsyncSession, expire_on_commit=False)
 
 DEMO_USERS = [
     ("superadmin@aurabank.test", "Platform Super Admin", "super_admin", "SA", "Platform Operations"),
@@ -29,8 +36,11 @@ def _hash_password(password: str) -> str:
     return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
 
-async def get_session():
+async def get_session(request: Request):
     async with SessionLocal() as session:
+        tenant_id = getattr(request.state, "tenant_id", None)
+        if tenant_id:
+            await set_tenant_context(session, tenant_id)
         yield session
 
 

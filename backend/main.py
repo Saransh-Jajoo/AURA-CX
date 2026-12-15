@@ -11,14 +11,17 @@ from sqlalchemy import select
 
 from config import settings
 from database import SessionLocal, init_db
+from middleware.csrf import CSRFMiddleware
+from middleware.tenant_context import TenantContextMiddleware
 from middleware.rate_limiter import RateLimiterMiddleware
 from middleware.security_headers import SecurityHeadersMiddleware
+from services.auth_cookies import ACCESS_COOKIE
 from models import Ticket, User
 from routers import ai as ai_router
 from routers import (
     analytics, auth, compliance, ingestion, integrations, knowledge,
     profiles, resolution, settings as settings_router, social_monitor,
-    subscriptions, team, tenants, tickets, voice,
+    team, tenants, tickets,
 )
 from security import decode_token
 from services.realtime import manager, ticket_to_dict
@@ -29,6 +32,7 @@ from services.ai_providers import provider_health
 async def lifespan(_: FastAPI):
     import logging
     logger = logging.getLogger("aura_cx.startup")
+    settings.validate_llm_environment()
     try:
         from db_migrate import upgrade_head
 
@@ -62,11 +66,13 @@ app.add_middleware(
     ],
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-AURA-WEBHOOK-SECRET"],
+    allow_headers=["Authorization", "Content-Type", "X-AURA-WEBHOOK-SECRET", "X-CSRF-Token"],
 )
 
 # ── Security middleware (order matters: first added = outermost) ──────────────
 app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(TenantContextMiddleware)
+app.add_middleware(CSRFMiddleware)
 app.add_middleware(RateLimiterMiddleware)
 
 app.include_router(auth.router, prefix="/api/v1", tags=["Auth"])
@@ -76,12 +82,10 @@ app.include_router(ingestion.router, prefix="/api/v1", tags=["Ingestion"])
 app.include_router(tickets.router, prefix="/api/v1", tags=["Tickets"])
 app.include_router(profiles.router, prefix="/api/v1", tags=["Profiles"])
 app.include_router(analytics.router, prefix="/api/v1", tags=["Analytics"])
-app.include_router(subscriptions.router, prefix="/api/v1", tags=["Subscriptions"])
 app.include_router(ai_router.router, prefix="/api/v1", tags=["AI"])
 app.include_router(team.router, prefix="/api/v1", tags=["Team"])
 app.include_router(knowledge.router, prefix="/api/v1", tags=["Knowledge"])
 app.include_router(settings_router.router, prefix="/api/v1", tags=["Settings"])
-app.include_router(voice.router, prefix="/api/v1", tags=["Voice"])
 app.include_router(compliance.router, prefix="/api/v1", tags=["Compliance"])
 app.include_router(social_monitor.router, prefix="/api/v1", tags=["Social Monitor"])
 app.include_router(resolution.router, prefix="/api/v1", tags=["Resolution"])
@@ -131,7 +135,7 @@ async def health_check():
 
 @app.websocket("/ws/live-feed")
 async def websocket_endpoint(websocket: WebSocket):
-    token = websocket.query_params.get("token")
+    token = websocket.cookies.get(ACCESS_COOKIE) or websocket.query_params.get("token")
     if not token:
         await websocket.close(code=4401)
         return

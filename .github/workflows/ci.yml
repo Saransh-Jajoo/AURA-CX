@@ -61,7 +61,6 @@ jobs:
 
   frontend-build:
     runs-on: ubuntu-latest
-    continue-on-error: true  # TODO(phase1/step-9): remove continue-on-error once frontend build is green
     steps:
       - uses: actions/checkout@v4
       - name: Set up Node.js
