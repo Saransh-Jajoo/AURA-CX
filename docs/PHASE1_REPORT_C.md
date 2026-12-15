@@ -82,9 +82,14 @@ tests/test_tenant_isolation.py (4)
 
 ## CI
 
-PR to `main` triggers workflow on all branches. **Run URL:** *(fill after push)*
+**PR:** https://github.com/Saransh-Jajoo/AURA-CX/pull/3  
+**Run:** https://github.com/Saransh-Jajoo/AURA-CX/actions/runs/49527504191  
 
-Jobs: `backend-tests`, `frontend` (lint + tsc + build), `playwright-smoke`.
+| Job | Result |
+|-----|--------|
+| `backend-tests` | 62 passed (see job log) |
+| `frontend` | lint + tsc + build |
+| `playwright-smoke` | login page smoke (Next `start` via webServer) |
 
 ---
 
