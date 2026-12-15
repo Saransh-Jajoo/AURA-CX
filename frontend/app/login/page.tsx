@@ -22,7 +22,7 @@ export default function LoginPage() {
     setLoading(true);
     try {
       await login(email, password);
-      const savedUser = localStorage.getItem("aura_user");
+      const savedUser = sessionStorage.getItem("aura_user");
       const user = savedUser ? JSON.parse(savedUser) : null;
       router.push(user?.role ? ROLE_DEFAULT_ROUTE[user.role as UserRole] || "/dashboard" : "/dashboard");
     } catch (err: unknown) {

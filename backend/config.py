@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     BOOTSTRAP_TENANT_NAME: str = "AURA-CX Workspace"
     BOOTSTRAP_ADMIN_EMAIL: str = ""
     BOOTSTRAP_ADMIN_PASSWORD: str = ""
+    # Seeded only when ENVIRONMENT=development and value is non-empty (see database.init_db).
+    BOOTSTRAP_DEMO_PASSWORD: str = ""
 
     WEBHOOK_SIGNING_SECRET: str = ""
     WEBHOOK_MAX_BYTES: int = 200_000
@@ -71,11 +73,7 @@ class Settings(BaseSettings):
     HDBSCAN_MIN_CLUSTER_SIZE: int = 5
     HDBSCAN_MIN_SAMPLES: int = 3
 
-    # ── Stripe ───────────────────────────────────────────────
-    STRIPE_SECRET_KEY: str = ""
-    STRIPE_PRICE_STARTER: str = ""
-    STRIPE_PRICE_PRO: str = ""
-    STRIPE_PRICE_ENTERPRISE: str = ""
+    LEGACY_SOCIAL_CONNECTORS_ENABLED: bool = False
 
     # ── Redis / Celery ───────────────────────────────────────
     REDIS_URL: str = "redis://redis:6379/0"
@@ -107,14 +105,13 @@ class Settings(BaseSettings):
     TWILIO_PHONE_NUMBER: str = ""
 
     # Email delivery for HITL approvals / private threads.
+    SMTP_TEST_SINK: bool = False
     SMTP_HOST: str = ""
     SMTP_PORT: int = 587
     SMTP_USER: str = ""
     SMTP_PASS: str = ""
 
-    # ── Campaign Engine ──────────────────────────────────────
-    SENTIMENT_DROP_THRESHOLD: float = -0.40
-    CHURN_RISK_THRESHOLD: float = 0.65
+    ORIGINAL_COMPLAINT_RETENTION_DAYS: int = 90
 
     # ── Social Monitor ───────────────────────────────────────
     X_BEARER_TOKEN: str = ""
@@ -151,8 +148,29 @@ class Settings(BaseSettings):
     def ai_fallback_order_list(self) -> list[str]:
         return [provider.strip().lower() for provider in self.AI_FALLBACK_ORDER.split(",") if provider.strip()]
 
+    def validate_llm_environment(self) -> None:
+        """Fail fast on unsafe mock/placeholder keys outside local development."""
+        env = self.ENVIRONMENT.lower()
+        if env in {"production", "staging"}:
+            if self.USE_MOCK_DATA:
+                raise ValueError("USE_MOCK_DATA must be false in production and staging")
+            key_fields = (
+                "GEMINI_API_KEY",
+                "OPENAI_API_KEY",
+                "ANTHROPIC_API_KEY",
+                "MISTRAL_API_KEY",
+                "OPENROUTER_API_KEY",
+                "SELF_HOSTED_AI_API_KEY",
+            )
+            for name in key_fields:
+                raw = (getattr(self, name) or "").strip()
+                if raw.lower() == "mock":
+                    raise ValueError(f"{name} cannot be the placeholder value 'mock' when ENVIRONMENT={env}")
+
     @model_validator(mode="after")
     def validate_production_security(self) -> "Settings":
+        if self.ENVIRONMENT.lower() in {"production", "staging"}:
+            self.validate_llm_environment()
         if self.ENVIRONMENT.lower() == "production" and not self.USE_MOCK_DATA:
             missing = [
                 name for name in ("SECRET_KEY", "WEBHOOK_SIGNING_SECRET", "ENCRYPTION_KEY", "REDIS_PASSWORD")

@@ -1,7 +1,7 @@
 """Social media monitoring endpoints.
 
 CRUD for monitor configurations, list captured mentions,
-and promote complaints to support tickets.
+for captured mentions (ticket creation uses ingestion pipeline only).
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings
 from database import get_session
-from models import SocialMention, SocialMonitorConfig, Ticket, User
+from models import SocialMention, SocialMonitorConfig, User
 from security import assert_tenant, require_roles
 
 router = APIRouter()
@@ -48,10 +48,6 @@ class MonitorConfigIn(BaseModel):
         if v not in ALLOWED_TARGET_TYPES:
             raise ValueError(f"target_type must be one of: {', '.join(sorted(ALLOWED_TARGET_TYPES))}")
         return v
-
-
-class PromoteRequest(BaseModel):
-    product: str | None = Field(default=None, max_length=255)
 
 
 # ── Helpers ───────────────────────────────────────────────────
@@ -215,57 +211,6 @@ async def list_mentions(
     }
 
 
-@router.post("/social-monitor/mentions/{mention_id}/promote")
-async def promote_to_ticket(
-    mention_id: str,
-    user: Annotated[User, Depends(require_roles("tenant_admin", "support_agent"))],
-    session: Annotated[AsyncSession, Depends(get_session)],
-    body: PromoteRequest | None = None,
-):
-    """Promote a social mention to a support ticket."""
-    mention = await session.get(SocialMention, mention_id)
-    if mention is None:
-        raise HTTPException(status_code=404, detail="Mention not found")
-    assert_tenant(user, mention.tenant_id)
-
-    if mention.promoted_to_ticket_id:
-        raise HTTPException(status_code=409, detail="Already promoted to a ticket")
-
-    ticket = Ticket(
-        tenant_id=mention.tenant_id,
-        channel=mention.platform,
-        customer_name=mention.author_name or mention.author_handle,
-        customer_handle=mention.author_handle,
-        message=mention.content,
-        product=(body.product if body else None) or "unspecified",
-        intent=mention.complaint_category or "unclassified",
-        severity="high" if mention.complaint_confidence > 0.85 else "medium",
-        sentiment=mention.sentiment,
-        sentiment_score=mention.sentiment_score,
-        confidence=mention.complaint_confidence,
-        detected_language=mention.detected_language,
-        event_metadata={
-            "source": "social_monitor",
-            "mention_id": mention.id,
-            "original_url": mention.content_url,
-            "nlp_summary": mention.nlp_summary,
-        },
-    )
-    session.add(ticket)
-    await session.flush()
-
-    mention.promoted_to_ticket_id = ticket.id
-    mention.promoted_at = datetime.now(timezone.utc)
-    mention.promoted_by = user.id
-
-    await session.commit()
-    await session.refresh(ticket)
-
-    return {
-        "status": "promoted",
-        "ticket_id": ticket.id,
-        "mention_id": mention.id,
-    }
 
 
 # ── Analytics ────────────────────────────────────────────────

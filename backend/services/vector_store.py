@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 
 from config import settings
+from services.embedding_meta import VectorDimensionError, assert_query_dimensions
 
 logger = logging.getLogger("aura_cx.vector")
 
@@ -77,6 +78,11 @@ async def query_vectors(
     # fallback to local file-backed persistence
     namespace = tenant_namespace(tenant_id, bucket)
     local_vectors = _load_local(namespace)
+    if local_vectors:
+        sample = local_vectors[0].get("metadata") or {}
+        stored_dims = sample.get("embedding_dimensions") or len(local_vectors[0].get("values") or [])
+        stored_model = sample.get("embedding_model")
+        assert_query_dimensions(vector, stored_dimensions=int(stored_dims), model=stored_model)
     results: list[dict[str, Any]] = []
     for item in local_vectors:
         score = _cosine_similarity(vector, item.get("values") or item.get("vector") or [])
@@ -97,7 +103,17 @@ async def upsert_vector(
     vector_id: str,
     vector: list[float],
     metadata: dict,
+    embedding_model: str | None = None,
+    embedding_dimensions: int | None = None,
 ) -> None:
+    meta = dict(metadata)
+    if embedding_model:
+        meta["embedding_model"] = embedding_model
+    if embedding_dimensions is not None:
+        meta["embedding_dimensions"] = embedding_dimensions
+    elif vector:
+        meta.setdefault("embedding_dimensions", len(vector))
+    metadata = meta
     if not vector:
         return
     if settings.VECTOR_PROVIDER == "pinecone":

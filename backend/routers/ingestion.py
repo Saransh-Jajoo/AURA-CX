@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from datetime import datetime, timezone, timedelta
@@ -13,8 +14,9 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings
-from database import get_session
-from models import CustomerProfile, EmailVerificationToken, IntegrationSource, TenantConfig, Ticket, User
+from database import OwnerSessionLocal, get_session
+from models import CustomerProfile, EmailVerificationToken, IngestionEvent, IntegrationSource, TenantConfig, Ticket, User
+from services.webhook_secrets import signing_secret_for_source
 from routers.integrations import verify_webhook_source
 from security import assert_tenant, require_roles, verify_webhook_signature
 from services import ai_service
@@ -205,19 +207,53 @@ async def process_webhook_payload(
     if not any(_source_matches(source, payload) for source in sources):
         raise HTTPException(status_code=403, detail="Webhook did not match any active tenant listener")
 
+    from services.original_text import encrypt_original
+
     scrubbed = scrub_text(payload.raw_content)
+    original_enc = encrypt_original(payload.raw_content)
+    from services.llm_gateway import new_correlation_id
+
+    correlation_id = (payload.metadata or {}).get("correlation_id") or new_correlation_id("ing")
+    from services.llm_gateway import LLMGatewayError
+
     try:
-        classification = await ai_service.classify_ticket(scrubbed["cleaned_text"], channel)
+        classification = await ai_service.classify_ticket(
+            scrubbed["cleaned_text"], channel, correlation_id=correlation_id
+        )
+    except LLMGatewayError as exc:
+        classification = {
+            "intent": "classification_failed",
+            "severity": "medium",
+            "sentiment": "unknown",
+            "sentiment_score": 0.0,
+            "confidence": 0.0,
+            "product": payload.product or "unspecified",
+        }
+        payload.metadata = {
+            **(payload.metadata or {}),
+            "llm_classification_error": str(exc)[:500],
+        }
     except Exception as exc:  # noqa: BLE001
         classification = _fallback_ticket_classification(scrubbed["cleaned_text"])
         payload.metadata = {
             **(payload.metadata or {}),
             "classification_fallback": str(exc)[:500],
         }
+    embedding_model: str | None = None
+    embedding_dimensions: int | None = None
     try:
-        embedding = await ai_service.embed_text(scrubbed["cleaned_text"])
+        embed_rec = await ai_service.embed_for_index(scrubbed["cleaned_text"], correlation_id=correlation_id)
+        embedding = embed_rec.vector
+        embedding_model = embed_rec.model
+        embedding_dimensions = embed_rec.dimensions
+    except LLMGatewayError as exc:
+        embedding = []
+        payload.metadata = {
+            **(payload.metadata or {}),
+            "llm_embedding_error": str(exc)[:500],
+        }
     except Exception as exc:  # noqa: BLE001
-        embedding = [0.0] * 768
+        embedding = []
         payload.metadata = {
             **(payload.metadata or {}),
             "embedding_fallback": str(exc)[:500],
@@ -251,6 +287,7 @@ async def process_webhook_payload(
         customer_name=profile.name or payload.sender_name or payload.sender_id,
         customer_handle=payload.sender_id,
         message=scrubbed["cleaned_text"],
+        message_original_enc=original_enc,
         product=product,
         intent=str(classification.get("intent") or "unclassified")[:255],
         severity=str(classification.get("severity") or "medium")[:32],
@@ -260,10 +297,13 @@ async def process_webhook_payload(
         pii_report=scrubbed["pii_report"],
         toxicity_score=scrubbed["toxicity_score"],
         embedding=embedding,
+        embedding_model=embedding_model,
+        embedding_dimensions=embedding_dimensions,
         requires_email_verification=requires_verification,
         email_verified=profile.email_verified,
         event_metadata={
             "external_id": payload.external_id,
+            "correlation_id": correlation_id,
             "received_at": datetime.now(timezone.utc).isoformat(),
             "source_match_count": len(sources),
             "identity_resolution": identity,
@@ -295,16 +335,24 @@ async def process_webhook_payload(
             fallback_order=config.ai_fallback_order if config else None,
             brand_tone=config.brand_tone if config else None,
         )
-        ticket.ai_draft = draft["draft"]
+        from services.original_text import enrich_draft_for_reviewer
+
+        ticket.ai_draft = enrich_draft_for_reviewer(draft["draft"], ticket.pii_report or [])
         ticket.confidence = max(ticket.confidence, float(draft.get("confidence") or 0.0))
         ticket.rag_sources = draft.get("rag_sources") or []
+    except LLMGatewayError as exc:
+        ticket.event_metadata = {
+            **(ticket.event_metadata or {}),
+            "llm_draft_error": str(exc)[:500],
+            "llm_draft_status": "failed",
+        }
     except Exception as exc:  # noqa: BLE001
         ticket.event_metadata = {
             **(ticket.event_metadata or {}),
             "draft_generation_error": str(exc)[:500],
         }
     await session.commit()
-    await session.refresh(ticket)
+    ticket = await session.get(Ticket, ticket.id) or ticket
     
     # Send verification email if this is a new email user
     if ticket.requires_email_verification and profile.email:
@@ -361,100 +409,99 @@ async def process_webhook_payload(
     return ticket
 
 
-@router.post("/webhooks/{tenant_id}/{channel}")
-async def ingest_webhook(
-    tenant_id: str,
-    channel: str,
+@router.post("/webhooks/sources/{source_id}", status_code=202)
+async def ingest_webhook_by_source(
+    source_id: str,
     request: Request,
     session: Annotated[AsyncSession, Depends(get_session)],
     x_aura_webhook_signature: Annotated[str | None, Header(alias="X-Aura-Webhook-Signature")] = None,
 ):
-    """
-    Receive signed webhooks from external providers (X, Reddit, Gmail).
-    
-    Security: Requires HMAC-SHA256 signature verification on the raw request body.
-    The signature must be provided in the X-Aura-Webhook-Signature header.
-    
-    Deduplication: Uses Redis to detect and reject duplicate messages.
-    """
-    channel = channel.lower()
-    if not channel or len(channel) > 128 or not all(ch.isalnum() or ch in {"_", "-"} for ch in channel):
-        raise HTTPException(status_code=400, detail="Unsupported channel")
-    
-    # Get raw request body for HMAC verification
+    """Accept signed webhook for a specific integration source (tenant derived from source, not URL)."""
     body = await request.body()
-    
-    # Verify webhook signature (HMAC-SHA256)
-    if not settings.WEBHOOK_SIGNING_SECRET:
-        raise HTTPException(
-            status_code=500,
-            detail="Webhook signing not configured on server",
-        )
-    
-    if not x_aura_webhook_signature:
-        raise HTTPException(
-            status_code=401,
-            detail="Missing X-Aura-Webhook-Signature header",
-        )
-    
-    try:
-        if not verify_webhook_signature(
-            settings.WEBHOOK_SIGNING_SECRET,
-            body,
-            x_aura_webhook_signature,
-        ):
-            raise HTTPException(
-                status_code=401,
-                detail="Invalid webhook signature",
-            )
-    except ValueError as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
-    
-    # Parse JSON payload after signature verification
+    async with OwnerSessionLocal() as owner_session:
+        source = await owner_session.get(IntegrationSource, source_id)
+    if source is None or not source.active:
+        raise HTTPException(status_code=404, detail="Unknown or inactive integration source")
+
+    from database import set_tenant_context
+
+    await set_tenant_context(session, source.tenant_id)
+
+    secret = signing_secret_for_source(source)
+    if not secret:
+        raise HTTPException(status_code=500, detail="Webhook signing not configured for this source")
+    if not x_aura_webhook_signature or not verify_webhook_signature(secret, body, x_aura_webhook_signature):
+        raise HTTPException(status_code=401, detail="Invalid webhook signature")
+
     try:
         payload_dict = json.loads(body.decode("utf-8"))
         payload = WebhookPayload(**payload_dict)
     except (json.JSONDecodeError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=f"Invalid payload: {exc}") from exc
-    
-    # ── Deduplication Check ───────────────────────────────────────
-    dedup_service = get_dedup_service()
-    message_id = payload.external_id or payload.sender_id
-    is_new_message = dedup_service.check_and_mark_processed(
-        tenant_id=tenant_id,
-        platform=channel,
-        message_id=message_id,
-        ttl_seconds=86400,  # 24 hour dedup window
+
+    channel = (payload.channel or source.platform).lower()
+    dedup_key = payload.external_id or f"{channel}:{payload.sender_id}:{hashlib.sha256(body).hexdigest()[:32]}"
+
+    from services.original_text import REDACTION_PLACEHOLDER, encrypt_original
+
+    body_text = body.decode("utf-8")
+    body_original_enc = encrypt_original(body_text)
+    safe_payload = payload.model_dump()
+    safe_payload["raw_content"] = REDACTION_PLACEHOLDER
+
+    existing = await session.scalar(
+        select(IngestionEvent).where(
+            IngestionEvent.tenant_id == source.tenant_id,
+            IngestionEvent.source_id == source.id,
+            IngestionEvent.dedup_key == dedup_key,
+        )
     )
-    
-    if not is_new_message:
-        # Duplicate message detected — return success to avoid webhook retry loop
-        return {
-            "status": "duplicate_skipped",
-            "message_id": message_id,
-            "reason": "Message was already processed",
-        }
-    # ──────────────────────────────────────────────────────────────
-    
-    # Find matching sources for this tenant/channel
-    sources = (
-        await session.scalars(
-            select(IntegrationSource).where(
-                IntegrationSource.tenant_id == tenant_id,
-                IntegrationSource.platform == channel,
-                IntegrationSource.active.is_(True),
+    if existing:
+        return {"status": "duplicate", "event_id": existing.id}
+
+    event = IngestionEvent(
+        tenant_id=source.tenant_id,
+        source_id=source.id,
+        channel=channel,
+        dedup_key=dedup_key,
+        payload_json=safe_payload,
+        body_original_enc=body_original_enc,
+        status="pending",
+    )
+    from sqlalchemy.exc import IntegrityError
+
+    try:
+        session.add(event)
+        await session.commit()
+    except IntegrityError:
+        await session.rollback()
+        existing = await session.scalar(
+            select(IngestionEvent).where(
+                IngestionEvent.tenant_id == source.tenant_id,
+                IngestionEvent.source_id == source.id,
+                IngestionEvent.dedup_key == dedup_key,
             )
         )
-    ).all()
-    
-    ticket = await process_webhook_payload(
-        session=session,
-        tenant_id=tenant_id,
-        channel=channel,
-        payload=payload,
-        sources=list(sources),
+        if existing:
+            return {"status": "duplicate", "event_id": existing.id}
+        raise
+
+    from celery_app import process_ingestion_event
+
+    process_ingestion_event.delay(event.id)
+    return {"status": "accepted", "event_id": event.id}
+
+
+@router.post("/webhooks/{tenant_id}/{channel}", deprecated=True)
+async def ingest_webhook_legacy_removed(
+    tenant_id: str,
+    channel: str,
+):
+    """Legacy global-secret webhook path removed — use POST /webhooks/sources/{source_id}."""
+    raise HTTPException(
+        status_code=410,
+        detail="Legacy webhook path removed; use per-source /api/v1/webhooks/sources/{source_id}",
     )
-    return {"status": "ingested", "ticket": ticket_to_dict(ticket)}
 
 
 @router.post("/ingest/{channel}")

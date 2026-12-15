@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useCallback, useEffect } from "react";
+import { useAsyncResource } from "@/lib/use-async-resource";
 import { motion } from "framer-motion";
 import {
   Settings, Key, Server, Mail, Phone, Cloud, Globe, Brain,
@@ -196,7 +197,6 @@ export default function SettingsPage() {
   const [tenant, setTenant] = useState<TenantSettings | null>(null);
   const [byoi, setByoi] = useState<BYOIStatus | null>(null);
   const [dynamicPlatforms, setDynamicPlatforms] = useState<DynamicPlatformConnection[]>([]);
-  const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [settingsMessage, setSettingsMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [activeService, setActiveService] = useState<string | null>(null);
@@ -223,30 +223,31 @@ export default function SettingsPage() {
   const canManageDynamicPlatforms = user?.role === "executive" || user?.role === "super_admin";
   const selectedPlatformTemplate = PLATFORM_TEMPLATES.find(template => template.key === platformType) || DEFAULT_PLATFORM_TEMPLATE;
 
-  const loadSettings = useCallback(async () => {
-    setLoading(true);
-    try {
-      const result = await fetchTenantSettings();
-      setTenant(result.tenant);
-      setByoi(result.byoi);
-      setTenantName(result.tenant.name || "");
-      setTenantDomain(result.tenant.domain || "");
-      setTenantIndustry(result.tenant.industry || "");
-      setTenantLanguage(result.tenant.default_language || "en");
-      if (canManageDynamicPlatforms) {
-        const platformResult = await fetchDynamicPlatformConnections();
-        setDynamicPlatforms(platformResult.connections);
-      }
-    } catch (error) {
-      setSettingsMessage({
-        type: "error",
-        text: error instanceof Error ? error.message : "Could not load settings.",
-      });
-    }
-    setLoading(false);
+  const { data: settingsPayload, loading, reload: reloadSettings } = useAsyncResource(async () => {
+    const result = await fetchTenantSettings();
+    const platforms = canManageDynamicPlatforms
+      ? (await fetchDynamicPlatformConnections()).connections
+      : [];
+    return { settings: result, platforms };
   }, [canManageDynamicPlatforms]);
 
-  useEffect(() => { loadSettings(); }, [loadSettings]);
+  const loadSettings = reloadSettings;
+
+  useEffect(() => {
+    if (!settingsPayload) return;
+    const frame = requestAnimationFrame(() => {
+      setTenant(settingsPayload.settings.tenant);
+      setByoi(settingsPayload.settings.byoi);
+      setTenantName(settingsPayload.settings.tenant.name || "");
+      setTenantDomain(settingsPayload.settings.tenant.domain || "");
+      setTenantIndustry(settingsPayload.settings.tenant.industry || "");
+      setTenantLanguage(settingsPayload.settings.tenant.default_language || "en");
+      if (canManageDynamicPlatforms) {
+        setDynamicPlatforms(settingsPayload.platforms);
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [settingsPayload, canManageDynamicPlatforms]);
 
   const handleSaveTenant = async () => {
     setSaving(true);

@@ -14,7 +14,6 @@ import type {
   ResolutionTimeData,
   RLHFResponse,
   RLHFSignal,
-  ShadowTicket,
   SLACompliance,
   Ticket,
   ThreadState,
@@ -25,50 +24,53 @@ const API_BASE = typeof window !== "undefined"
   ? (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1" ? "http://localhost:8000" : "")
   : "http://backend:8000";
 
-function getToken(): string | null {
+function readCookie(name: string): string | null {
   if (typeof window === "undefined") return null;
-  const stored = localStorage.getItem("aura_token");
-  if (stored) return stored;
-  const match = document.cookie.match(/(?:^|;\s*)aura_token=([^;]+)/);
+  const match = document.cookie.match(new RegExp(`(?:^|;\\s*)${name}=([^;]+)`));
   return match ? decodeURIComponent(match[1]) : null;
 }
 
-function getRefreshToken(): string | null {
-  if (typeof window === "undefined") return null;
-  return localStorage.getItem("aura_refresh_token");
+/** Edge middleware JWT mirror only — API auth uses HttpOnly cookies + credentials. */
+function getToken(): string | null {
+  return readCookie("aura_token");
 }
 
-function headers(): HeadersInit {
-  const h: HeadersInit = { "Content-Type": "application/json" };
-  const token = getToken();
-  if (token) h.Authorization = `Bearer ${token}`;
+function getCsrfToken(): string | null {
+  return readCookie("aura_csrf");
+}
+
+function headers(mutating = false): HeadersInit {
+  const h: Record<string, string> = { "Content-Type": "application/json" };
+  if (mutating) {
+    const csrf = getCsrfToken();
+    if (csrf) h["X-CSRF-Token"] = csrf;
+  }
   return h;
 }
 
 async function request<T>(path: string, opts?: RequestInit): Promise<T> {
+  const method = (opts?.method || "GET").toUpperCase();
+  const mutating = !["GET", "HEAD", "OPTIONS"].includes(method);
   let res = await fetch(`${API_BASE}${path}`, {
     ...opts,
-    headers: { ...headers(), ...(opts?.headers || {}) },
+    credentials: "include",
+    headers: { ...headers(mutating), ...(opts?.headers as Record<string, string> | undefined) },
   });
   if (res.status === 401 && typeof window !== "undefined") {
-    const refreshToken = getRefreshToken();
-    if (refreshToken) {
-      const refresh = await fetch(`${API_BASE}/api/v1/auth/refresh`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ refresh_token: refreshToken }),
+    const refresh = await fetch(`${API_BASE}/api/v1/auth/refresh`, {
+      method: "POST",
+      credentials: "include",
+      headers: headers(true),
+      body: "{}",
+    });
+    if (refresh.ok) {
+      const data = await refresh.json();
+      if (data.user) sessionStorage.setItem("aura_user", JSON.stringify(data.user));
+      res = await fetch(`${API_BASE}${path}`, {
+        ...opts,
+        credentials: "include",
+        headers: { ...headers(mutating), ...(opts?.headers as Record<string, string> | undefined) },
       });
-      if (refresh.ok) {
-        const data = await refresh.json();
-        localStorage.setItem("aura_token", data.access_token);
-        localStorage.setItem("aura_refresh_token", data.refresh_token);
-        localStorage.setItem("aura_user", JSON.stringify(data.user));
-        document.cookie = `aura_token=${data.access_token}; path=/; max-age=${8 * 3600}; SameSite=Lax`;
-        res = await fetch(`${API_BASE}${path}`, {
-          ...opts,
-          headers: { ...headers(), ...(opts?.headers || {}) },
-        });
-      }
     }
   }
   if (!res.ok) {
@@ -129,14 +131,14 @@ export async function generateAIDraft(ticketData: {
   message: string;
   product: string;
 }): Promise<AIDraftResponse> {
-  return request("/api/v1/ai/draft", {
+  return request("/api/v1/tickets/preview-draft", {
     method: "POST",
     body: JSON.stringify(ticketData),
   });
 }
 
 export async function sendRLHFSignal(signal: RLHFSignal): Promise<RLHFResponse> {
-  return request("/api/v1/ai/rlhf", {
+  return request("/api/v1/tickets/rlhf", {
     method: "POST",
     body: JSON.stringify(signal),
   });
@@ -154,10 +156,6 @@ export async function fetchClusters(): Promise<{ clusters: ClusterData[]; total:
   return request("/api/v1/analytics/clusters");
 }
 
-export async function fetchShadowTickets(): Promise<{ shadow_tickets: ShadowTicket[]; total: number }> {
-  return request("/api/v1/analytics/shadow-tickets");
-}
-
 export async function fetchTrends(
   period: "24h" | "7d" | "30d" = "24h"
 ): Promise<{ timeseries: TrendPoint[] }> {
@@ -169,10 +167,8 @@ export async function fetchTenants(): Promise<{ tenants: Array<{ id: string; nam
 }
 
 export function getWSUrl(): string {
-  const token = getToken();
   const wsBase = API_BASE.replace(/^http/, "ws");
-  const query = token ? `?token=${encodeURIComponent(token)}` : "";
-  return `${wsBase}/ws/live-feed${query}`;
+  return `${wsBase}/ws/live-feed`;
 }
 
 

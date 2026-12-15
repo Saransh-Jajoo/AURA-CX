@@ -1,0 +1,44 @@
+# Local manual-testing stack (Postgres, Redis, Mailpit only).
+# API / Celery / frontend are started via scripts/dev-up.ps1 on the host.
+name: aura-cx-dev
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-aura_cx_dev}
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER must be set in .env.dev}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env.dev}
+    ports:
+      - "${DEV_POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - aura-dev-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB:-aura_cx_dev}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    command: >-
+      redis-server
+        --requirepass ${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env.dev}
+        --maxmemory 128mb
+        --maxmemory-policy allkeys-lru
+    ports:
+      - "${DEV_REDIS_PORT:-6380}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mailpit:
+    image: axllent/mailpit:latest
+    ports:
+      - "8025:8025"
+      - "1025:1025"
+
+volumes:
+  aura-dev-postgres:

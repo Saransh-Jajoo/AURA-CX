@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState, useEffect, Suspense, lazy, useCallback } from "react";
+import React, { useState, useEffect, useCallback } from "react";
+import { useAsyncResource } from "@/lib/use-async-resource";
 import { motion, AnimatePresence } from "framer-motion";
 import { cn } from "@/lib/utils";
 import { useTheme } from "next-themes";
@@ -12,9 +13,9 @@ import type {
   TrendPoint, ClusterData, CategoryData, ResolutionTimeData,
   CSATTrend, SLACompliance, AgentPerformance, AIRecommendation,
 } from "@/lib/types";
-import { Cluster2DFallback } from "@/components/cluster-3d";
+import { Cluster2DFallback } from "@/components/cluster-viz";
 import {
-  TrendingUp, AlertTriangle, Zap, Layers, ToggleLeft, ToggleRight,
+  TrendingUp, AlertTriangle, Zap,
   BarChart3, Clock, Star, Users, Shield, Sparkles, ChevronRight,
   ArrowUpRight, ArrowDownRight, Minus, Target, RefreshCw,
 } from "lucide-react";
@@ -22,10 +23,6 @@ import {
   AreaChart, Area, BarChart, Bar, LineChart, Line, RadialBarChart, RadialBar,
   XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell, PieChart, Pie, Legend,
 } from "recharts";
-
-const Cluster3DScene = lazy(() =>
-  import("@/components/cluster-3d").then((m) => ({ default: m.Cluster3DScene }))
-);
 
 type Period = "24h" | "7d" | "30d";
 type Tab = "overview" | "resolution" | "agents" | "insights";
@@ -102,7 +99,6 @@ function OverviewTab({ isDark }: { isDark: boolean }) {
   const [period, setPeriod] = useState<Period>("7d");
   const [trends, setTrends] = useState<TrendPoint[]>([]);
   const [categories, setCategories] = useState<CategoryData[]>([]);
-  const [use3D, setUse3D] = useState(true);
   const [clusters, setClusters] = useState<ClusterData[]>([]);
 
   useEffect(() => {
@@ -216,14 +212,6 @@ function OverviewTab({ isDark }: { isDark: boolean }) {
               · {clusters.length} clusters · {clusters.filter((c) => c.is_anomaly).length} anomalies
             </span>
           </h3>
-          <button
-            onClick={() => setUse3D(!use3D)}
-            className="flex items-center gap-2 px-3 py-1.5 rounded-[var(--radius-sm)] text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] bg-[var(--bg-inset)] border border-[var(--border-subtle)] transition-all"
-          >
-            <Layers className="w-3.5 h-3.5" />
-            {use3D ? "3D" : "2D"}
-            {use3D ? <ToggleRight className="w-4 h-4 text-[var(--accent-primary)]" /> : <ToggleLeft className="w-4 h-4" />}
-          </button>
         </div>
         <div className="grid grid-cols-1 lg:grid-cols-5 gap-5">
           <div className="lg:col-span-3 bg-[var(--bg-inset)] rounded-[var(--radius-md)] overflow-hidden border border-[var(--border-subtle)]">
@@ -231,10 +219,6 @@ function OverviewTab({ isDark }: { isDark: boolean }) {
               <div className="w-full h-[360px] flex items-center justify-center text-sm text-[var(--text-muted)]">
                 Waiting for clustered ticket embeddings…
               </div>
-            ) : use3D ? (
-              <Suspense fallback={<div className="w-full h-[360px] flex items-center justify-center"><div className="w-6 h-6 border-2 border-[var(--accent-primary)] border-t-transparent rounded-full animate-spin" /></div>}>
-                <Cluster3DScene clusters={clusters} isDark={isDark} />
-              </Suspense>
             ) : (
               <Cluster2DFallback clusters={clusters} />
             )}
@@ -474,29 +458,27 @@ function AgentsTab() {
 
 // ── Tab 4: AI Insights ────────────────────────────────────────
 function InsightsTab({ isDark }: { isDark: boolean }) {
-  const [clusters, setClusters] = useState<ClusterData[]>([]);
-  const [recommendations, setRecommendations] = useState<AIRecommendation[]>([]);
-  const [recSource, setRecSource] = useState<string>("");
-  const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [refreshTick, setRefreshTick] = useState(0);
 
-  const load = useCallback(async (silent = false) => {
-    if (!silent) setLoading(true);
-    else setRefreshing(true);
-    try {
-      const [clusterRes, recRes] = await Promise.all([fetchClusters(), fetchRecommendations()]);
-      setClusters(clusterRes.clusters || []);
-      setRecommendations(recRes.recommendations || []);
-      setRecSource(recRes.source || "");
-    } catch {
-      // ignore
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
+  const { data: insights, loading, reload } = useAsyncResource(async () => {
+    const [clusterRes, recRes] = await Promise.all([fetchClusters(), fetchRecommendations()]);
+    return {
+      clusters: clusterRes.clusters || [],
+      recommendations: recRes.recommendations || [],
+      recSource: recRes.source || "",
+    };
+  }, [refreshTick]);
+  const clusters = insights?.clusters || [];
+  const recommendations = insights?.recommendations || [];
+  const recSource = insights?.recSource || "";
+  const load = (silent = false) => {
+    if (silent) setRefreshing(true);
+    setRefreshTick((n) => n + 1);
+    if (silent) {
+      setTimeout(() => setRefreshing(false), 500);
     }
-  }, []);
-
-  useEffect(() => { load(); }, [load]);
+  };
 
   return (
     <div className="space-y-5">

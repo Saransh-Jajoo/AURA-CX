@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState } from "react";
+import { useAsyncResource } from "@/lib/use-async-resource";
 import { motion } from "framer-motion";
 import {
   Shield, FileText, Download, Search, Filter, Clock,
@@ -27,22 +28,12 @@ function getActionColor(action: string): string {
 }
 
 export default function CompliancePage() {
-  const [events, setEvents] = useState<AuditEvent[]>([]);
-  const [total, setTotal] = useState(0);
-  const [summary, setSummary] = useState<{
-    total_events: number;
-    action_breakdown: Record<string, number>;
-    resource_breakdown: Record<string, number>;
-    compliance_standards: string[];
-  } | null>(null);
-  const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [resourceFilter, setResourceFilter] = useState("");
   const [expandedEvent, setExpandedEvent] = useState<string | null>(null);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    try {
+  const { data, loading } = useAsyncResource(
+    async () => {
       const params: Record<string, string> = {};
       if (resourceFilter) params.resource_type = resourceFilter;
       if (search) params.action = search;
@@ -50,14 +41,17 @@ export default function CompliancePage() {
         fetchAuditTrail(params),
         fetchComplianceSummary(),
       ]);
-      setEvents(eventsRes.events || []);
-      setTotal(eventsRes.total || 0);
-      setSummary(summaryRes);
-    } catch { /* ignore */ }
-    setLoading(false);
-  }, [resourceFilter, search]);
-
-  useEffect(() => { loadData(); }, [loadData]);
+      return {
+        events: eventsRes.events || [],
+        total: eventsRes.total || 0,
+        summary: summaryRes,
+      };
+    },
+    [resourceFilter, search],
+  );
+  const events = (data?.events || []) as AuditEvent[];
+  const total = data?.total || 0;
+  const summary = data?.summary ?? null;
 
   const handleExport = async () => {
     try {

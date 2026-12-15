@@ -8,7 +8,11 @@ import re
 PII_PATTERNS: dict[str, tuple[re.Pattern[str], str]] = {
     "email": (re.compile(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}"), "[EMAIL_REDACTED]"),
     "phone": (re.compile(r"\b(?:\+?\d{1,3}[-.\s]?)?(?:\(?\d{3}\)?[-.\s]?)\d{3}[-.\s]?\d{4}\b"), "[PHONE_REDACTED]"),
+    "phone_in": (re.compile(r"\b(?:\+91[\s-]?)?[6-9]\d{9}\b"), "[PHONE_REDACTED]"),
     "ssn": (re.compile(r"\b\d{3}-\d{2}-\d{4}\b"), "[SSN_REDACTED]"),
+    "aadhaar": (re.compile(r"\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b"), "[AADHAAR_REDACTED]"),
+    "pan": (re.compile(r"\b[A-Z]{5}[0-9]{4}[A-Z]\b"), "[PAN_REDACTED]"),
+    "upi": (re.compile(r"\b[\w.\-]{2,256}@[A-Za-z][A-Za-z0-9.\-]{1,31}\b"), "[UPI_REDACTED]"),
     "card": (re.compile(r"\b(?:\d[ -]*?){13,19}\b"), "[CARD_REDACTED]"),
     "ip": (re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b"), "[IP_REDACTED]"),
 }

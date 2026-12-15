@@ -10,15 +10,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select
 
 from config import settings
-from database import SessionLocal, init_db
+from database import SessionLocal, init_db, set_tenant_context
+from middleware.csrf import CSRFMiddleware
+from middleware.tenant_context import TenantContextMiddleware
 from middleware.rate_limiter import RateLimiterMiddleware
 from middleware.security_headers import SecurityHeadersMiddleware
+from services.auth_cookies import ACCESS_COOKIE
 from models import Ticket, User
-from routers import ai as ai_router
 from routers import (
     analytics, auth, compliance, ingestion, integrations, knowledge,
     profiles, resolution, settings as settings_router, social_monitor,
-    subscriptions, team, tenants, tickets, voice,
+    team, tenants, tickets,
 )
 from security import decode_token
 from services.realtime import manager, ticket_to_dict
@@ -29,7 +31,15 @@ from services.ai_providers import provider_health
 async def lifespan(_: FastAPI):
     import logging
     logger = logging.getLogger("aura_cx.startup")
+    settings.validate_llm_environment()
     try:
+        from db_migrate import upgrade_head
+
+        upgrade_head()
+        from database import assert_limited_db_role
+
+        role = await assert_limited_db_role()
+        logger.info("DB role: %s", role)
         await init_db()
         logger.info("✅ Database initialized successfully.")
     except Exception as exc:  # noqa: BLE001
@@ -59,11 +69,13 @@ app.add_middleware(
     ],
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-AURA-WEBHOOK-SECRET"],
+    allow_headers=["Authorization", "Content-Type", "X-AURA-WEBHOOK-SECRET", "X-CSRF-Token"],
 )
 
 # ── Security middleware (order matters: first added = outermost) ──────────────
 app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(TenantContextMiddleware)
+app.add_middleware(CSRFMiddleware)
 app.add_middleware(RateLimiterMiddleware)
 
 app.include_router(auth.router, prefix="/api/v1", tags=["Auth"])
@@ -73,15 +85,37 @@ app.include_router(ingestion.router, prefix="/api/v1", tags=["Ingestion"])
 app.include_router(tickets.router, prefix="/api/v1", tags=["Tickets"])
 app.include_router(profiles.router, prefix="/api/v1", tags=["Profiles"])
 app.include_router(analytics.router, prefix="/api/v1", tags=["Analytics"])
-app.include_router(subscriptions.router, prefix="/api/v1", tags=["Subscriptions"])
-app.include_router(ai_router.router, prefix="/api/v1", tags=["AI"])
 app.include_router(team.router, prefix="/api/v1", tags=["Team"])
 app.include_router(knowledge.router, prefix="/api/v1", tags=["Knowledge"])
 app.include_router(settings_router.router, prefix="/api/v1", tags=["Settings"])
-app.include_router(voice.router, prefix="/api/v1", tags=["Voice"])
 app.include_router(compliance.router, prefix="/api/v1", tags=["Compliance"])
 app.include_router(social_monitor.router, prefix="/api/v1", tags=["Social Monitor"])
 app.include_router(resolution.router, prefix="/api/v1", tags=["Resolution"])
+
+
+@app.get("/health/db-identity")
+async def health_db_identity():
+    if settings.ENVIRONMENT.lower() not in {"development", "test"}:
+        raise HTTPException(status_code=404, detail="Not available")
+    from sqlalchemy import text
+
+    from database import SessionLocal
+
+    async with SessionLocal() as session:
+        row = (
+            await session.execute(
+                text(
+                    "SELECT current_user, "
+                    "(SELECT rolbypassrls FROM pg_roles WHERE rolname = current_user), "
+                    "(SELECT rolsuper FROM pg_roles WHERE rolname = current_user)"
+                )
+            )
+        ).one()
+    return {
+        "current_user": row[0],
+        "rolbypassrls": bool(row[1]),
+        "rolsuper": bool(row[2]),
+    }
 
 
 @app.get("/health")
@@ -100,13 +134,10 @@ async def health_check():
             "hybrid_rag": "active" if settings.GEMINI_API_KEY else "needs_configuration",
             "hitl_gateway": "active",
             "routing_handoff": "active",
-            "shadow_ticket_clustering": "active",
             "rlhf_feedback": "active",
             "sla_engine": "active",
-            "voice_agent": "active" if settings.TWILIO_ACCOUNT_SID else "needs_configuration",
             "kb_management": "active",
             "compliance_audit": "active",
-            "campaign_engine": "active",
             "multilingual": "active",
             "social_monitor": "active" if settings.X_BEARER_TOKEN or settings.IMAP_HOST else "needs_configuration",
         },
@@ -115,7 +146,6 @@ async def health_check():
             "gemini": bool(settings.GEMINI_API_KEY),
             "vector_provider": settings.VECTOR_PROVIDER,
             "pinecone": bool(settings.PINECONE_API_KEY and settings.PINECONE_HOST),
-            "stripe": bool(settings.STRIPE_SECRET_KEY),
             "redis": bool(settings.REDIS_URL),
             "twilio": bool(settings.TWILIO_ACCOUNT_SID),
             "encryption": bool(settings.ENCRYPTION_KEY or settings.SECRET_KEY),
@@ -128,7 +158,7 @@ async def health_check():
 
 @app.websocket("/ws/live-feed")
 async def websocket_endpoint(websocket: WebSocket):
-    token = websocket.query_params.get("token")
+    token = websocket.cookies.get(ACCESS_COOKIE) or websocket.query_params.get("token")
     if not token:
         await websocket.close(code=4401)
         return
@@ -150,6 +180,7 @@ async def websocket_endpoint(websocket: WebSocket):
             await websocket.close(code=4401)
             return
 
+        await set_tenant_context(session, tenant_id)
         await manager.connect(tenant_id, websocket)
         snapshot = (
             await session.scalars(

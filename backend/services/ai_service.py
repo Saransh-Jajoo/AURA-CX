@@ -7,10 +7,12 @@ import logging
 import re
 from typing import Any
 
-import httpx
-
 from config import settings
-from services.ai_providers import ProviderConfig, ProviderConfigurationError, generate_text
+from services.ai_providers import ProviderConfig, ProviderConfigurationError
+from services.embedding_meta import EmbeddingRecord
+from services.llm_gateway import LLMGatewayError, embed as gateway_embed
+from services.llm_gateway import embed_record as gateway_embed_record
+from services.llm_gateway import generate as gateway_generate
 from services.vector_store import query_vectors, upsert_vector
 
 logger = logging.getLogger("aura_cx.ai")
@@ -59,47 +61,80 @@ async def gemini_generate(
     provider_configs: dict[str, ProviderConfig] | None = None,
     preferred_provider: str | None = None,
     fallback_order: list[str] | None = None,
+    correlation_id: str | None = None,
 ) -> str:
     try:
-        text, _provider = await generate_text(
+        result = await gateway_generate(
             prompt,
+            operation="generate",
             response_json=response_json,
             preferred_provider=preferred_provider,
             fallback_order=fallback_order,
             provider_configs=provider_configs,
+            correlation_id=correlation_id,
         )
-        return text
-    except ProviderConfigurationError as exc:
+        return result.text
+    except (ProviderConfigurationError, LLMGatewayError) as exc:
         raise AIConfigurationError(str(exc)) from exc
 
 
-async def embed_text(text: str) -> list[float]:
-    if not settings.GEMINI_API_KEY or "mock" in settings.GEMINI_API_KEY.lower():
-        import random
-        # Seed by text hash to keep it stable and deterministic
-        rng = random.Random(hash(text))
-        return [rng.uniform(-0.1, 0.1) for _ in range(768)]
-    _require_gemini()
-    async with httpx.AsyncClient(timeout=30.0) as client:
-        response = await client.post(
-            f"https://generativelanguage.googleapis.com/v1beta/models/{settings.GEMINI_EMBEDDING_MODEL}:embedContent",
-            params={"key": settings.GEMINI_API_KEY},
-            json={"content": {"parts": [{"text": _sanitize_user_input(text, 8_000)}]}},
-        )
-        response.raise_for_status()
-        return response.json()["embedding"]["values"]
+async def embed_for_index(
+    text: str,
+    *,
+    provider_configs: dict[str, ProviderConfig] | None = None,
+    correlation_id: str | None = None,
+) -> EmbeddingRecord:
+    return await gateway_embed_record(
+        _sanitize_user_input(text, 8_000),
+        provider_configs=provider_configs,
+        correlation_id=correlation_id,
+    )
 
 
-async def classify_ticket(text: str, channel: str) -> dict:
-    if settings.USE_MOCK_DATA or not any([
-        settings.GEMINI_API_KEY,
-        settings.OPENAI_API_KEY,
-        settings.ANTHROPIC_API_KEY,
-        settings.MISTRAL_API_KEY,
-        settings.OPENROUTER_API_KEY,
-        settings.OLLAMA_BASE_URL,
-        settings.SELF_HOSTED_AI_BASE_URL,
-    ]):
+async def embed_text(text: str, *, provider_configs: dict[str, ProviderConfig] | None = None, correlation_id: str | None = None) -> list[float]:
+    record = await embed_for_index(text, provider_configs=provider_configs, correlation_id=correlation_id)
+    return record.vector
+
+
+def _valid_provider_secret(value: str | None) -> bool:
+    v = (value or "").strip()
+    if not v:
+        return False
+    lower = v.lower()
+    if lower in {"mock", "test", "changeme", "your-api-key"}:
+        return False
+    if "mock" in lower and len(v) < 32:
+        return False
+    return True
+
+
+def _providers_configured() -> bool:
+    if any(
+        [
+            _valid_provider_secret(settings.GEMINI_API_KEY),
+            _valid_provider_secret(settings.OPENAI_API_KEY),
+            _valid_provider_secret(settings.ANTHROPIC_API_KEY),
+            _valid_provider_secret(settings.MISTRAL_API_KEY),
+            _valid_provider_secret(settings.OPENROUTER_API_KEY),
+            _valid_provider_secret(settings.SELF_HOSTED_AI_BASE_URL),
+        ]
+    ):
+        return True
+    if settings.OLLAMA_BASE_URL and settings.OLLAMA_BASE_URL not in {"http://ollama:11434", "http://localhost:11434"}:
+        return True
+    return False
+
+
+def _use_rule_mock() -> bool:
+    return (
+        settings.ENVIRONMENT.lower() == "development"
+        and settings.USE_MOCK_DATA
+        and not _providers_configured()
+    )
+
+
+async def classify_ticket(text: str, channel: str, *, correlation_id: str | None = None) -> dict:
+    if _use_rule_mock() or not _providers_configured():
         text_lower = text.lower()
         intent = "Other"
         severity = "medium"
@@ -148,6 +183,7 @@ async def classify_ticket(text: str, channel: str) -> dict:
             "sentiment_score": sentiment_score,
             "confidence": 0.95,
             "product": product,
+            "_mock": True,
         }
 
     prompt = f"""
@@ -166,7 +202,9 @@ Message:
 {_sanitize_user_input(text)}
 """
     try:
-        return _extract_json(await gemini_generate(prompt, response_json=True))
+        return _extract_json(
+            await gemini_generate(prompt, response_json=True, correlation_id=correlation_id)
+        )
     except AIConfigurationError:
         raise
     except Exception:
@@ -242,16 +280,8 @@ async def generate_draft(
     Returns:
         Dict with draft, confidence, auto_approvable, needs_human_detail, rag_sources
     """
-    configured = bool(provider_configs) or any([
-        settings.GEMINI_API_KEY,
-        settings.OPENAI_API_KEY,
-        settings.ANTHROPIC_API_KEY,
-        settings.MISTRAL_API_KEY,
-        settings.OPENROUTER_API_KEY,
-        settings.OLLAMA_BASE_URL,
-        settings.SELF_HOSTED_AI_BASE_URL,
-    ])
-    if settings.USE_MOCK_DATA or not configured:
+    configured = bool(provider_configs) or _providers_configured()
+    if _use_rule_mock() or not configured:
         intent = ticket.get("intent", "general inquiry")
         customer = ticket.get("customer_name", "Valued Customer")
         
@@ -273,6 +303,7 @@ async def generate_draft(
             "auto_approvable": False,
             "requires_human_approval": True,
             "rag_sources": [],
+            "_mock": True,
         }
 
     # Build customer context for the prompt

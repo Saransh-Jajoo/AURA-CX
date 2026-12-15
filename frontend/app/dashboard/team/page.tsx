@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState } from "react";
+import { useAsyncResource } from "@/lib/use-async-resource";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Users, UserPlus, Mail, Shield, Clock, MoreHorizontal,
@@ -18,9 +19,6 @@ const ROLE_LABELS: Record<string, { label: string; color: string }> = {
 };
 
 export default function TeamPage() {
-  const [members, setMembers] = useState<TeamMember[]>([]);
-  const [invitations, setInvitations] = useState<TeamInvitation[]>([]);
-  const [loading, setLoading] = useState(true);
   const [showInvite, setShowInvite] = useState(false);
   const [tab, setTab] = useState<"members" | "invitations">("members");
 
@@ -30,17 +28,15 @@ export default function TeamPage() {
   const [inviting, setInviting] = useState(false);
   const [inviteLink, setInviteLink] = useState("");
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    try {
-      const [memberRes, invRes] = await Promise.all([fetchTeamMembers(), fetchTeamInvitations()]);
-      setMembers(memberRes.members || []);
-      setInvitations(invRes.invitations || []);
-    } catch { /* ignore */ }
-    setLoading(false);
+  const { data, loading, reload } = useAsyncResource(async () => {
+    const [memberRes, invRes] = await Promise.all([fetchTeamMembers(), fetchTeamInvitations()]);
+    return {
+      members: memberRes.members || [],
+      invitations: invRes.invitations || [],
+    };
   }, []);
-
-  useEffect(() => { loadData(); }, [loadData]);
+  const members = (data?.members || []) as TeamMember[];
+  const invitations = (data?.invitations || []) as TeamInvitation[];
 
   const handleInvite = async () => {
     if (!invEmail.trim()) return;
@@ -49,7 +45,7 @@ export default function TeamPage() {
       const result = await inviteTeamMember({ email: invEmail, role: invRole });
       setInviteLink(result.invite_link || "");
       setInvEmail("");
-      await loadData();
+      reload();
     } catch { /* ignore */ }
     setInviting(false);
   };
@@ -57,7 +53,7 @@ export default function TeamPage() {
   const handleSuspend = async (userId: string) => {
     try {
       await suspendTeamMember(userId);
-      await loadData();
+      reload();
     } catch { /* ignore */ }
   };
 

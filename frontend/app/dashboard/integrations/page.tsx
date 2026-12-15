@@ -9,6 +9,7 @@ import {
   AlertCircle, ExternalLink, Zap, Hash, Inbox, MessageSquare,
 } from "lucide-react";
 import { fetchPlatformConnections, pollPlatformConnectionsNow, updatePlatformConnection } from "@/lib/api";
+import { useAsyncResource } from "@/lib/use-async-resource";
 import type { PlatformConnections, XPlatformStatus, RedditPlatformStatus, GmailPlatformStatus, ThreadsPlatformStatus } from "@/lib/types";
 
 type AnyPlatformStatus = XPlatformStatus | RedditPlatformStatus | GmailPlatformStatus | ThreadsPlatformStatus;
@@ -41,7 +42,12 @@ interface SetupGuideStep {
   link?: string;
 }
 
-type PlatformKey = "x" | "reddit" | "gmail" | "threads";
+type PlatformKey = "gmail" | "web_form" | "x" | "reddit" | "threads";
+
+const LEGACY_SOCIAL_CONNECTORS = process.env.NEXT_PUBLIC_LEGACY_SOCIAL_CONNECTORS === "true";
+const ALLOWED_PLATFORMS: PlatformKey[] = LEGACY_SOCIAL_CONNECTORS
+  ? ["gmail", "web_form", "x", "reddit", "threads"]
+  : ["gmail", "web_form"];
 
 type IntegrationTab = {
   id: "connect" | "monitor";
@@ -84,6 +90,18 @@ const PLATFORM_META: Record<string, {
       { name: "identifier", label: "Subreddit", type: "text", placeholder: "r/YourSubreddit", hint: "The subreddit to monitor (e.g. r/acme_help)" },
     ],
   },
+  web_form: {
+    icon: Globe,
+    label: "Web Form",
+    color: "text-[var(--accent-teal)]",
+    bgColor: "bg-[var(--accent-teal)]/10",
+    borderColor: "border-[var(--accent-teal)]/25",
+    placeholder: "forms.example.com",
+    sourceLabel: "Form host",
+    sourceFields: [
+      { name: "identifier", label: "Form identifier", type: "text", placeholder: "contact-form", hint: "Identifier used in webhook routing" },
+    ],
+  },
   gmail: {
     icon: Mail,
     label: "Gmail / Email",
@@ -95,6 +113,16 @@ const PLATFORM_META: Record<string, {
     sourceFields: [
       { name: "identifier", label: "Email Address", type: "email", placeholder: "support@company.com", hint: "The email inbox to monitor for customer messages" },
     ],
+  },
+  threads: {
+    icon: AtSign,
+    label: "Threads (disabled)",
+    color: "text-[var(--text-muted)]",
+    bgColor: "bg-[var(--border-subtle)]",
+    borderColor: "border-[var(--border-subtle)]",
+    placeholder: "disabled",
+    sourceLabel: "Threads",
+    sourceFields: [],
   },
 };
 
@@ -111,6 +139,11 @@ const SETUP_GUIDES: Record<PlatformKey, SetupGuideStep[]> = {
     { step: 2, title: "Create a script app", desc: "Click 'Create App', set type to 'script', and note the redirect URI." },
     { step: 3, title: "Copy Client ID & Secret", desc: "The Client ID is under the app name; click 'edit' to see the Secret." },
     { step: 4, title: "Paste credentials below", desc: "Enter Client ID, Client Secret, and a User-Agent string (e.g. 'myapp/1.0')." },
+  ],
+  web_form: [
+    { step: 1, title: "Create integration source", desc: "Add a Web Form source with a unique identifier for your hosted form." },
+    { step: 2, title: "Copy webhook URL", desc: "Use the per-source webhook path and signing secret from the integration card." },
+    { step: 3, title: "POST signed payloads", desc: "Send JSON complaints with X-Aura-Webhook-Signature HMAC headers." },
   ],
   gmail: [
     { step: 1, title: "Enable 2-Step Verification", desc: "Go to your Google Account → Security → 2-Step Verification and turn it on.", link: "https://myaccount.google.com/security" },
@@ -301,20 +334,18 @@ function PlatformCard({
   saving: string | null;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const [fields, setFields] = useState<Record<string, string>>({});
   const config = PLATFORM_CREDENTIALS[platformKey];
   const meta = PLATFORM_META[platformKey];
   const Icon = meta?.icon || Link2;
   const isSaving = saving === platformKey;
 
-  // pre-fill defaults
-  useEffect(() => {
+  const [fields, setFields] = useState<Record<string, string>>(() => {
     const defaults: Record<string, string> = {};
-    config?.fields.forEach((f) => {
+    PLATFORM_CREDENTIALS[platformKey]?.fields.forEach((f) => {
       if (f.defaultValue) defaults[f.key] = f.defaultValue;
     });
-    setFields(defaults);
-  }, [config]);
+    return defaults;
+  });
 
   const handleSave = () => {
     const payload: Record<string, string> = {};
@@ -458,27 +489,27 @@ function WebhookInfoPanel({ source }: { source: IntegrationSource & { webhook_se
 // ── Monitor Sources Tab ────────────────────────────────────────
 
 function MonitorSourcesTab() {
-  const [sources, setSources] = useState<IntegrationSource[]>([]);
   const [adding, setAdding] = useState(false);
   const [newSource, setNewSource] = useState<IntegrationSource | null>(null);
-  const [form, setForm] = useState({ platform: "x", identifier: "", label: "" });
-  const [loading, setLoading] = useState(true);
+  const [form, setForm] = useState({ platform: ALLOWED_PLATFORMS[0], identifier: "", label: "" });
   const [error, setError] = useState("");
 
   const authHeaders = (): Record<string, string> => {
-    const token = typeof window !== "undefined" ? localStorage.getItem("aura_token") : null;
-    return token ? { Authorization: `Bearer ${token}`, "Content-Type": "application/json" } : { "Content-Type": "application/json" };
+    const csrf =
+      typeof document !== "undefined"
+        ? document.cookie.match(/(?:^|;\s*)aura_csrf=([^;]+)/)?.[1]
+        : null;
+    const h: Record<string, string> = { "Content-Type": "application/json" };
+    if (csrf) h["X-CSRF-Token"] = decodeURIComponent(csrf);
+    return h;
   };
 
-  const load = useCallback(() => {
-    setLoading(true);
-    fetch(`${API}/api/v1/integrations`, { headers: authHeaders() })
-      .then((r) => r.json())
-      .then((d) => setSources(d.sources || []))
-      .finally(() => setLoading(false));
+  const { data: sources, loading, reload } = useAsyncResource(async () => {
+    const r = await fetch(`${API}/api/v1/integrations`, { headers: authHeaders() });
+    const d = await r.json();
+    return (d.sources || []) as IntegrationSource[];
   }, []);
-
-  useEffect(() => { load(); }, [load]);
+  const sourceList = sources || [];
 
   const handleAdd = async () => {
     if (!form.identifier.trim()) {
@@ -501,7 +532,7 @@ function MonitorSourcesTab() {
       if (data.source?.webhook_secret) {
         setNewSource(data.source);
       }
-      load();
+      reload();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not add source.");
     }
@@ -510,7 +541,7 @@ function MonitorSourcesTab() {
   const handleRemove = async (id: string) => {
     await fetch(`${API}/api/v1/integrations/${id}`, { method: "DELETE", headers: authHeaders() });
     if (newSource?.id === id) setNewSource(null);
-    load();
+    reload();
   };
 
   return (
@@ -553,12 +584,12 @@ function MonitorSourcesTab() {
                 <select
                   title="Platform"
                   value={form.platform}
-                  onChange={(e) => setForm({ ...form, platform: e.target.value })}
+                  onChange={(e) => setForm({ ...form, platform: e.target.value as PlatformKey })}
                   className="w-full px-3 py-2.5 rounded-[var(--radius-md)] bg-[var(--bg-inset)] border border-[var(--border-subtle)] text-sm text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]/20"
                 >
-                  <option value="x">X / Twitter</option>
-                  <option value="reddit">Reddit</option>
-                  <option value="gmail">Gmail / Email</option>
+                  {ALLOWED_PLATFORMS.filter((p) => p !== "web_form").map((p) => (
+                    <option key={p} value={p}>{PLATFORM_META[p]?.label || p}</option>
+                  ))}
                 </select>
               </div>
               <div className="md:col-span-2">
@@ -589,9 +620,9 @@ function MonitorSourcesTab() {
       {loading ? (
         Array.from({ length: 3 }).map((_, i) => <div key={i} className="skeleton h-20 rounded-[var(--radius-lg)]" />)
       ) : (
-        (["x", "reddit", "gmail"] as const).map((platform) => {
+        ALLOWED_PLATFORMS.filter((p) => p !== "web_form").map((platform) => {
           const meta = PLATFORM_META[platform];
-          const items = sources.filter((s) => s.platform === platform);
+          const items = sourceList.filter((s) => s.platform === platform);
           const Icon = meta.icon;
           return (
             <div key={platform} className="glass-card overflow-hidden">
@@ -660,17 +691,11 @@ export default function IntegrationsPage() {
   const [platforms, setPlatforms] = useState<PlatformConnections | null>(null);
   const [saving, setSaving] = useState<string | null>(null);
   const [savedPlatform, setSavedPlatform] = useState<string | null>(null);
-  const [loadingPlatforms, setLoadingPlatforms] = useState(true);
-
-  const loadPlatforms = useCallback(async () => {
-    try {
-      const data = await fetchPlatformConnections();
-      setPlatforms(data.platforms);
-    } catch { /* silent */ }
-    setLoadingPlatforms(false);
+  const { loading: loadingPlatforms } = useAsyncResource(async () => {
+    const data = await fetchPlatformConnections();
+    setPlatforms(data.platforms);
+    return data.platforms;
   }, []);
-
-  useEffect(() => { loadPlatforms(); }, [loadPlatforms]);
 
   const handleSavePlatform = async (platformKey: string, fields: Record<string, string>) => {
     setSaving(platformKey);
@@ -777,10 +802,14 @@ export default function IntegrationsPage() {
               Array.from({ length: 4 }).map((_, i) => <div key={i} className="skeleton h-16 rounded-[var(--radius-lg)]" />)
             ) : platforms ? (
               <>
-                <PlatformCard platformKey="x" status={platforms.x as AnyPlatformStatus} onSave={handleSavePlatform} saving={saving} />
-                <PlatformCard platformKey="reddit" status={platforms.reddit as AnyPlatformStatus} onSave={handleSavePlatform} saving={saving} />
+                {LEGACY_SOCIAL_CONNECTORS && (
+                  <>
+                    <PlatformCard platformKey="x" status={platforms.x as AnyPlatformStatus} onSave={handleSavePlatform} saving={saving} />
+                    <PlatformCard platformKey="reddit" status={platforms.reddit as AnyPlatformStatus} onSave={handleSavePlatform} saving={saving} />
+                    <PlatformCard platformKey="threads" status={platforms.threads as AnyPlatformStatus} onSave={handleSavePlatform} saving={saving} />
+                  </>
+                )}
                 <PlatformCard platformKey="gmail" status={platforms.gmail as AnyPlatformStatus} onSave={handleSavePlatform} saving={saving} />
-                <PlatformCard platformKey="threads" status={platforms.threads as AnyPlatformStatus} onSave={handleSavePlatform} saving={saving} />
               </>
             ) : null}
           </motion.div>

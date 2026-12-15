@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Annotated, Callable
 
 import bcrypt
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
 from sqlalchemy import select
@@ -94,7 +94,18 @@ ROLE_SCOPES: dict[str, list[str]] = {
     "read_only_analyst": ["tickets:read", "analytics:read", "profiles:read"],
 }
 
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
+from services.auth_cookies import ACCESS_COOKIE  # noqa: E402
+
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login", auto_error=False)
+
+
+def resolve_access_token(request: Request, bearer: Annotated[str | None, Depends(oauth2_scheme)]) -> str:
+    if bearer:
+        return bearer
+    cookie_token = request.cookies.get(ACCESS_COOKIE)
+    if cookie_token:
+        return cookie_token
+    raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
 
 
 def hash_password(password: str) -> str:
@@ -162,7 +173,7 @@ def decode_refresh_token(token: str) -> dict:
 
 
 async def get_current_user(
-    token: Annotated[str, Depends(oauth2_scheme)],
+    token: Annotated[str, Depends(resolve_access_token)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> User:
     payload = decode_token(token)
@@ -204,6 +215,28 @@ def require_scopes(*required_scopes: str):
                 )
         return user
     return checker
+
+
+async def audit_super_admin_tenant_access(
+    session: AsyncSession,
+    user: User,
+    tenant_id: str,
+    *,
+    action: str = "super_admin.tenant_scope",
+) -> None:
+    """Record audited super-admin cross-tenant scope (explicit path for RLS override)."""
+    from models import AuditEvent
+
+    session.add(
+        AuditEvent(
+            tenant_id=tenant_id,
+            user_id=user.id,
+            action=action,
+            resource_type="tenant",
+            resource_id=tenant_id,
+            details={"actor_role": user.role, "actor_email": user.email},
+        )
+    )
 
 
 def assert_tenant(user: User, tenant_id: str | None) -> str:

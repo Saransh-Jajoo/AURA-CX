@@ -260,3 +260,17 @@ async def _dispatch(client: httpx.AsyncClient, config: ProviderConfig, prompt: s
     )
     response.raise_for_status()
     return _text_from_openai(response.json())
+
+
+async def embed_with_gemini(text: str, *, api_key: str, model: str) -> list[float]:
+    """Gemini embedding HTTP — invoke only via llm_gateway.embed."""
+    if not api_key:
+        raise ProviderConfigurationError("GEMINI_API_KEY is not configured")
+    async with httpx.AsyncClient(timeout=settings.AI_TIMEOUT_SECONDS) as client:
+        response = await client.post(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:embedContent",
+            params={"key": api_key},
+            json={"content": {"parts": [{"text": text[:8_000]}]}},
+        )
+        response.raise_for_status()
+        return response.json()["embedding"]["values"]

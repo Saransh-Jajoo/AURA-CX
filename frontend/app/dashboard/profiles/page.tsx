@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
+import { useAsyncResource } from "@/lib/use-async-resource";
 import { motion } from "framer-motion";
 import { cn } from "@/lib/utils";
 import { fetchProfiles, fetchProfile } from "@/lib/api";
@@ -16,24 +17,22 @@ import {
 const DIMS = ["Style", "Tone", "Domain", "Urgency", "Tech", "Product", "Emotion", "Freq"];
 
 export default function ProfilesPage() {
-  const [profiles, setProfiles] = useState<ProfileSummary[]>([]);
   const [selected, setSelected] = useState(0);
-  const [detail, setDetail] = useState<GoldenProfile | null>(null);
   const [searchFilter, setSearchFilter] = useState("");
 
   // Modal state
   const [modalOpen, setModalOpen] = useState(false);
 
-  useEffect(() => {
-    fetchProfiles().then((d) => setProfiles(d.profiles || []));
-  }, []);
-
-  useEffect(() => {
-    if (profiles.length) {
-      const p = profiles[selected];
-      fetchProfile(p.id).then(setDetail);
-    }
-  }, [profiles, selected]);
+  const { data: profileList } = useAsyncResource(
+    async () => (await fetchProfiles()).profiles || [],
+    [],
+  );
+  const profiles = (profileList || []) as ProfileSummary[];
+  const selectedId = profiles[selected]?.id;
+  const { data: detail } = useAsyncResource(
+    async () => (selectedId ? await fetchProfile(selectedId) : null),
+    [selectedId],
+  );
 
   const filteredProfiles = profiles.filter(
     (p) =>

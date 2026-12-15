@@ -31,7 +31,6 @@ celery_app.conf.update(
     task_default_queue="default",
     task_routes={
         "tasks.sla.*": {"queue": "sla"},
-        "tasks.campaign.*": {"queue": "campaign"},
         "tasks.kb.*": {"queue": "knowledge"},
         "tasks.voice.*": {"queue": "voice"},
         "tasks.social.*": {"queue": "social"},
@@ -46,10 +45,6 @@ celery_app.conf.update(
         "sla-breach-scanner": {
             "task": "tasks.sla.scan_breaches",
             "schedule": 60.0,  # every 60 seconds
-        },
-        "campaign-trigger-evaluator": {
-            "task": "tasks.campaign.evaluate_triggers",
-            "schedule": 300.0,  # every 5 minutes
         },
         "social-monitor-poll": {
             "task": "tasks.social.poll_mentions",
@@ -69,68 +64,45 @@ def scan_sla_breaches():
 
     async def _scan():
         try:
+            from database import SessionLocal, set_tenant_context
+            from sqlalchemy import distinct, select, and_
+            from models import Tenant, Ticket
+
+            scanned = 0
+            breached: list[str] = []
             async with SessionLocal() as db:
-                from sqlalchemy import select, and_
-                from models import Ticket
+                tenant_ids = (
+                    await db.scalars(select(distinct(Ticket.tenant_id)).where(Ticket.tenant_id.is_not(None)))
+                ).all()
+                if not tenant_ids:
+                    tenant_ids = (await db.scalars(select(Tenant.id))).all()
 
-                stmt = select(Ticket).where(
-                    and_(
-                        Ticket.status.in_(["new", "in_progress", "awaiting_reply"]),
-                        Ticket.sla_deadline.isnot(None),
+            for tenant_id in tenant_ids:
+                async with SessionLocal() as db:
+                    await set_tenant_context(db, tenant_id)
+                    stmt = select(Ticket).where(
+                        and_(
+                            Ticket.tenant_id == tenant_id,
+                            Ticket.status.in_(["new", "in_progress", "awaiting_reply"]),
+                            Ticket.sla_deadline.isnot(None),
+                        )
                     )
-                )
-                result = await db.execute(stmt)
-                active_tickets = result.scalars().all()
-
-                breached = []
-                for ticket in active_tickets:
-                    status = sla_status(ticket)
-                    if status["breached"] and not ticket.sla_breached:
-                        ticket.sla_breached = True
-                        breached.append(ticket.id)
-
-                if breached:
-                    await db.commit()
-
-                return {"scanned": len(active_tickets), "breached": len(breached)}
+                    active_tickets = (await db.execute(stmt)).scalars().all()
+                    scanned += len(active_tickets)
+                    tenant_breached: list[str] = []
+                    for ticket in active_tickets:
+                        status = sla_status(ticket)
+                        if status["breached"] and not ticket.sla_breached:
+                            ticket.sla_breached = True
+                            tenant_breached.append(ticket.id)
+                    if tenant_breached:
+                        await db.commit()
+                        breached.extend(tenant_breached)
+            return {"scanned": scanned, "breached": len(breached), "tenants": len(tenant_ids)}
         finally:
             await engine.dispose()
 
     return asyncio.run(_scan())
-
-
-# ── Campaign Tasks ────────────────────────────────────────────
-@celery_app.task(name="tasks.campaign.evaluate_triggers")
-def evaluate_campaign_triggers():
-    """Evaluate pending campaign triggers and mark eligible ones for execution."""
-    import asyncio
-    from database import SessionLocal, engine
-
-    async def _evaluate():
-        try:
-            async with SessionLocal() as db:
-                from sqlalchemy import select
-                from models import CampaignTrigger
-
-                stmt = select(CampaignTrigger).where(CampaignTrigger.status == "pending")
-                result = await db.execute(stmt)
-                pending = result.scalars().all()
-
-                evaluated = 0
-                for trigger in pending:
-                    # Auto-approve low-risk triggers
-                    if trigger.trigger_type in ("follow_up", "satisfaction_survey"):
-                        trigger.status = "approved"
-                        evaluated += 1
-
-                if evaluated:
-                    await db.commit()
-
-                return {"pending": len(pending), "auto_approved": evaluated}
-        finally:
-            await engine.dispose()
-
-    return asyncio.run(_evaluate())
 
 
 # ── Knowledge Base Tasks ──────────────────────────────────────
@@ -218,6 +190,32 @@ def poll_social_mentions(self):
         return asyncio.run(_poll())
     except Exception as exc:
         raise self.retry(exc=exc)
+
+
+@celery_app.task(name="tasks.ingestion.process_event", bind=True, max_retries=5)
+def process_ingestion_event(self, event_id: str):
+    """Process a queued webhook ingestion event (no LLM on HTTP path)."""
+    import asyncio
+
+    from services.ingestion_worker import process_ingestion_event_async
+
+    try:
+        return asyncio.run(
+            process_ingestion_event_async(event_id, max_retries=self.max_retries)
+        )
+    except Exception as exc:
+        countdown = min(600, 2 ** self.request.retries * 30)
+        raise self.retry(exc=exc, countdown=countdown) from exc
+
+
+@celery_app.task(name="tasks.privacy.purge_original_complaints")
+def purge_original_complaints():
+    """Drop encrypted original complaint payloads past retention (Celery beat / manual)."""
+    import asyncio
+
+    from services.ingestion_worker import purge_original_complaints_async
+
+    return asyncio.run(purge_original_complaints_async())
 
 
 # ── Dead Letter Queue Handler ─────────────────────────────────

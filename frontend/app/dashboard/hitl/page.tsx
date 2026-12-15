@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
+import { useAsyncResource } from "@/lib/use-async-resource";
 import { motion, AnimatePresence } from "framer-motion";
 import { cn } from "@/lib/utils";
 import {
@@ -176,39 +177,49 @@ function PrivateChannelHandoff({ ticketId, customerName }: { ticketId: string; c
 
 /* ── HITL Main Page ───────────────────────────────────────── */
 export default function HITLPage() {
-  const [queue, setQueue] = useState<HITLItem[]>([]);
   const [selected, setSelected] = useState(0);
   const [editDraft, setEditDraft] = useState("");
   const [editing, setEditing] = useState(false);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
-  const [profile, setProfile] = useState<GoldenProfile | null>(null);
 
-  useEffect(() => {
-    fetchHITLQueue().then((d) => {
-      setQueue(d.queue || []);
-      if (d.queue?.length) setEditDraft(d.queue[0].ai_draft);
-    });
-  }, []);
-
+  const { data: queueData, reload: reloadQueue } = useAsyncResource(
+    async () => (await fetchHITLQueue()).queue || [],
+    [],
+  );
+  const queue = (queueData || []) as HITLItem[];
   const item = queue[selected];
 
-  useEffect(() => {
-    if (!item) return;
-    setProfile(null);
-    fetchProfile(item.id).then(setProfile).catch(() => setProfile(null));
-    if (!item.ai_draft) {
-      generateAIDraft({
-        channel: item.channel,
-        customer_name: item.customer_name,
-        message: item.message,
-        product: item.product,
-      })
-        .then((draft) => setEditDraft(draft.draft))
-        .catch(() => setEditDraft(""));
-    } else {
-      setEditDraft(item.ai_draft);
-    }
-  }, [item]);
+  const { data: profile } = useAsyncResource(
+    async () => {
+      if (!item) return null;
+      try {
+        return await fetchProfile(item.id);
+      } catch {
+        return null;
+      }
+    },
+    [item?.id],
+  );
+
+  const { data: loadedDraft } = useAsyncResource(
+    async () => {
+      if (!item) return "";
+      if (item.ai_draft) return item.ai_draft;
+      try {
+        const draft = await generateAIDraft({
+          channel: item.channel,
+          customer_name: item.customer_name,
+          message: item.message,
+          product: item.product,
+        });
+        return draft.draft;
+      } catch {
+        return "";
+      }
+    },
+    [item?.id],
+  );
+  const draftText = editing ? editDraft : (editDraft || loadedDraft || item?.ai_draft || "");
 
   const handleAction = async (action: "approve" | "edit" | "escalate" | "ignore") => {
     if (!item) return;
@@ -240,11 +251,10 @@ export default function HITLPage() {
         await ignoreTicket(item.id);
       }
 
-      setQueue((prev) => prev.filter((_, i) => i !== selected));
+      reloadQueue();
       setSelected(0);
       setEditing(false);
-      const remaining = queue.filter((_, i) => i !== selected);
-      if (remaining.length) setEditDraft(remaining[0].ai_draft);
+      setEditDraft("");
     } finally {
       setActionLoading(null);
     }
@@ -429,14 +439,14 @@ export default function HITLPage() {
                     <div className="hitl-response-body">
                       {editing ? (
                         <textarea
-                          value={editDraft}
+                          value={draftText}
                           onChange={(e) => setEditDraft(e.target.value)}
                           placeholder="Edit the AI-drafted response..."
                           className="w-full h-44 p-4 rounded-[var(--radius-md)] bg-[var(--bg-primary)] border border-[var(--border-subtle)] text-sm text-[var(--text-primary)] resize-none focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]/20 transition-all"
                         />
                       ) : (
                         <div className="space-y-3 text-sm leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap">
-                          {editDraft || item.ai_draft || "Draft pending from /api/v1/ai/draft."}
+                          {editDraft || item.ai_draft || "Draft pending from /api/v1/tickets/preview-draft."}
                         </div>
                       )}
 

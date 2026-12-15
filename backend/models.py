@@ -193,7 +193,30 @@ class IntegrationSource(Base):
     filters: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
     active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     webhook_secret_hash: Mapped[str | None] = mapped_column(String(255))
+    webhook_signing_secret_enc: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class IngestionEvent(Base):
+    """Raw webhook ingestion queue (HTTP 202); processed asynchronously without LLM on request path."""
+    __tablename__ = "ingestion_events"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "source_id", "dedup_key", name="uq_ingestion_dedup"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("ing"))
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), index=True, nullable=False)
+    source_id: Mapped[str] = mapped_column(ForeignKey("integration_sources.id", ondelete="CASCADE"), index=True, nullable=False)
+    channel: Mapped[str] = mapped_column(String(128), nullable=False)
+    dedup_key: Mapped[str] = mapped_column(String(512), nullable=False)
+    payload_json: Mapped[dict] = mapped_column(JSON, nullable=False)
+    body_original_enc: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(32), default="pending", index=True, nullable=False)
+    error_message: Mapped[str | None] = mapped_column(Text)
+    retry_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    ticket_id: Mapped[str | None] = mapped_column(ForeignKey("tickets.id", ondelete="SET NULL"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class PlatformAPIConnection(Base):
@@ -277,6 +300,7 @@ class Ticket(Base):
     customer_name: Mapped[str] = mapped_column(String(255), default="Unknown Customer", nullable=False)
     customer_handle: Mapped[str] = mapped_column(String(512), nullable=False)
     message: Mapped[str] = mapped_column(Text, nullable=False)
+    message_original_enc: Mapped[str | None] = mapped_column(Text)
     product: Mapped[str] = mapped_column(String(255), default="unspecified", nullable=False)
     intent: Mapped[str] = mapped_column(String(255), default="unclassified", nullable=False)
     severity: Mapped[str] = mapped_column(String(32), default="medium", nullable=False)
@@ -289,6 +313,8 @@ class Ticket(Base):
     ai_draft: Mapped[str | None] = mapped_column(Text)
     rag_sources: Mapped[list[dict]] = mapped_column(JSON, default=list, nullable=False)
     embedding: Mapped[list[float]] = mapped_column(JSON, default=list, nullable=False)
+    embedding_model: Mapped[str | None] = mapped_column(String(128))
+    embedding_dimensions: Mapped[int | None] = mapped_column(Integer)
     event_metadata: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
     # Email verification (for email channel tickets)
     requires_email_verification: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
@@ -304,6 +330,9 @@ class Ticket(Base):
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     resolution_note: Mapped[str | None] = mapped_column(Text)
     resolved_by: Mapped[str | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    last_dispatch_message_id: Mapped[str | None] = mapped_column(String(255))
+    last_dispatch_error: Mapped[str | None] = mapped_column(Text)
+    send_idempotency_key: Mapped[str | None] = mapped_column(String(128), unique=True, index=True)
     csat_score: Mapped[int | None] = mapped_column(Integer)  # 1-5
     csat_comment: Mapped[str | None] = mapped_column(Text)
     csat_collected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -333,6 +362,8 @@ class KnowledgeDocument(Base):
     source_uri: Mapped[str | None] = mapped_column(String(1024))
     body: Mapped[str] = mapped_column(Text, nullable=False)
     embedding: Mapped[list[float]] = mapped_column(JSON, default=list, nullable=False)
+    embedding_model: Mapped[str | None] = mapped_column(String(128))
+    embedding_dimensions: Mapped[int | None] = mapped_column(Integer)
     source_metadata: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
     # Versioning & lifecycle
     version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)

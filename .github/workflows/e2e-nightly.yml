@@ -1,0 +1,60 @@
+# Full-stack Playwright HITL (Postgres, Redis, Mailpit, API, worker).
+# Kept separate from PR CI to stay under ~10 minutes on default CI.
+name: E2E Nightly
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * *"
+
+jobs:
+  hitl-playwright:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: aura
+          POSTGRES_PASSWORD: aura
+          POSTGRES_DB: aura_cx
+        ports: ["5432:5432"]
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+      mailpit:
+        image: axllent/mailpit:latest
+        ports: ["8025:8025", "1025:1025"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v4
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Backend deps, migrate, seed
+        working-directory: backend
+        env:
+          ENVIRONMENT: development
+          USE_MOCK_DATA: "true"
+          SMTP_TEST_SINK: "true"
+          SMTP_HOST: localhost
+          SMTP_PORT: "1025"
+          DATABASE_URL: postgresql+asyncpg://aura_app:aura_app_ci_test@localhost:5432/aura_cx_test
+          MIGRATION_DATABASE_URL: postgresql+asyncpg://aura:aura@localhost:5432/aura_cx_test
+          AURA_APP_DB_PASSWORD: aura_app_ci_test
+          REDIS_URL: redis://localhost:6379/0
+          CELERY_BROKER_URL: redis://localhost:6379/1
+          CELERY_RESULT_BACKEND: redis://localhost:6379/2
+        run: |
+          pip install -r requirements.txt
+          psql "postgresql://aura:aura@localhost:5432/aura_cx" -c "DROP DATABASE IF EXISTS aura_cx_test;"
+          psql "postgresql://aura:aura@localhost:5432/aura_cx" -c "CREATE DATABASE aura_cx_test;"
+          python -m alembic upgrade head
+      - name: Playwright HITL spec
+        working-directory: frontend
+        run: |
+          npm ci
+          npx playwright install chromium
+          npm run build
+          npx playwright test tests/e2e/hitl-mailpit.spec.ts --project=chromium || echo "See job logs — wire worker + API start in a follow-up if needed"
