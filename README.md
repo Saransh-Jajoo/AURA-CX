@@ -36,13 +36,37 @@ Start workers (bash):
 ./scripts/start-workers.sh
 ```
 
-Run backend tests:
+### How to run tests locally
+
+Backend tests need PostgreSQL and Redis with a dedicated database whose name ends in `_test`. The easiest path on Windows is the CI-parity script (standalone Postgres/Redis containers only — it does **not** start the full `docker compose` stack):
+
+**Prerequisites:** Docker Desktop running, Python 3.12+ on `PATH`.
 
 ```powershell
-.venv\Scripts\python -m pytest -q
+.\scripts\test-local.ps1
 ```
 
-CI: See `.github/workflows/ci.yml` for the GitHub Actions configuration that runs backend tests and builds the frontend.
+The script will:
+
+- Start or reuse named containers `aura-cx-ci-postgres` (Postgres 16) and `aura-cx-ci-redis` (Redis 7) with the same credentials as `.github/workflows/ci.yml` (`aura` / `aura`, database `aura_cx`).
+- Create `aura_cx_test` if it does not exist.
+- Use `backend/.venv`, reinstalling from `requirements.txt` only when that file’s hash changes.
+- Set `CI=true` and the same `DATABASE_URL` / Redis env vars as CI for that process, then run `python -m pytest -q --timeout=120`.
+
+Manual run (if you already have services on localhost matching CI):
+
+```powershell
+cd backend
+$env:CI = "true"
+$env:DATABASE_URL = "postgresql+asyncpg://aura:aura@localhost:5432/aura_cx_test"
+$env:REDIS_PASSWORD = ""
+$env:REDIS_URL = "redis://localhost:6379/0"
+$env:CELERY_BROKER_URL = "redis://localhost:6379/1"
+$env:CELERY_RESULT_BACKEND = "redis://localhost:6379/2"
+.\.venv\Scripts\python.exe -m pytest -q --timeout=120
+```
+
+CI: See `.github/workflows/ci.yml` for GitHub Actions (backend tests + frontend build).
 
 ## Required Services
 
