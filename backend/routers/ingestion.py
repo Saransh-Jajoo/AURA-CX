@@ -492,100 +492,16 @@ async def ingest_webhook_by_source(
     return {"status": "accepted", "event_id": event.id}
 
 
-@router.post("/webhooks/{tenant_id}/{channel}")
-async def ingest_webhook(
+@router.post("/webhooks/{tenant_id}/{channel}", deprecated=True)
+async def ingest_webhook_legacy_removed(
     tenant_id: str,
     channel: str,
-    request: Request,
-    session: Annotated[AsyncSession, Depends(get_session)],
-    x_aura_webhook_signature: Annotated[str | None, Header(alias="X-Aura-Webhook-Signature")] = None,
 ):
-    """
-    Receive signed webhooks from external providers (X, Reddit, Gmail).
-    
-    Security: Requires HMAC-SHA256 signature verification on the raw request body.
-    The signature must be provided in the X-Aura-Webhook-Signature header.
-    
-    Deduplication: Uses Redis to detect and reject duplicate messages.
-    """
-    channel = channel.lower()
-    if not channel or len(channel) > 128 or not all(ch.isalnum() or ch in {"_", "-"} for ch in channel):
-        raise HTTPException(status_code=400, detail="Unsupported channel")
-    
-    # Get raw request body for HMAC verification
-    body = await request.body()
-    
-    # Verify webhook signature (HMAC-SHA256)
-    if not settings.WEBHOOK_SIGNING_SECRET:
-        raise HTTPException(
-            status_code=500,
-            detail="Webhook signing not configured on server",
-        )
-    
-    if not x_aura_webhook_signature:
-        raise HTTPException(
-            status_code=401,
-            detail="Missing X-Aura-Webhook-Signature header",
-        )
-    
-    try:
-        if not verify_webhook_signature(
-            settings.WEBHOOK_SIGNING_SECRET,
-            body,
-            x_aura_webhook_signature,
-        ):
-            raise HTTPException(
-                status_code=401,
-                detail="Invalid webhook signature",
-            )
-    except ValueError as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
-    
-    # Parse JSON payload after signature verification
-    try:
-        payload_dict = json.loads(body.decode("utf-8"))
-        payload = WebhookPayload(**payload_dict)
-    except (json.JSONDecodeError, ValueError) as exc:
-        raise HTTPException(status_code=400, detail=f"Invalid payload: {exc}") from exc
-    
-    # ── Deduplication Check ───────────────────────────────────────
-    dedup_service = get_dedup_service()
-    message_id = payload.external_id or payload.sender_id
-    is_new_message = dedup_service.check_and_mark_processed(
-        tenant_id=tenant_id,
-        platform=channel,
-        message_id=message_id,
-        ttl_seconds=86400,  # 24 hour dedup window
+    """Legacy global-secret webhook path removed — use POST /webhooks/sources/{source_id}."""
+    raise HTTPException(
+        status_code=410,
+        detail="Legacy webhook path removed; use per-source /api/v1/webhooks/sources/{source_id}",
     )
-    
-    if not is_new_message:
-        # Duplicate message detected — return success to avoid webhook retry loop
-        return {
-            "status": "duplicate_skipped",
-            "message_id": message_id,
-            "reason": "Message was already processed",
-        }
-    # ──────────────────────────────────────────────────────────────
-    
-    # Find matching sources for this tenant/channel
-    sources = (
-        await session.scalars(
-            select(IntegrationSource).where(
-                IntegrationSource.tenant_id == tenant_id,
-                IntegrationSource.platform == channel,
-                IntegrationSource.active.is_(True),
-            )
-        )
-    ).all()
-    
-    ticket = await process_webhook_payload(
-        session=session,
-        tenant_id=tenant_id,
-        channel=channel,
-        payload=payload,
-        sources=list(sources),
-    )
-    return {"status": "ingested", "ticket": ticket_to_dict(ticket)}
 
 
 @router.post("/ingest/{channel}")

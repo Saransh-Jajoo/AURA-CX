@@ -31,7 +31,6 @@ celery_app.conf.update(
     task_default_queue="default",
     task_routes={
         "tasks.sla.*": {"queue": "sla"},
-        "tasks.campaign.*": {"queue": "campaign"},
         "tasks.kb.*": {"queue": "knowledge"},
         "tasks.voice.*": {"queue": "voice"},
         "tasks.social.*": {"queue": "social"},
@@ -104,13 +103,6 @@ def scan_sla_breaches():
             await engine.dispose()
 
     return asyncio.run(_scan())
-
-
-# ── Campaign Tasks ────────────────────────────────────────────
-@celery_app.task(name="tasks.campaign.evaluate_triggers")
-def evaluate_campaign_triggers():
-    """Campaign auto-approval removed — all AI/campaign actions require human approval."""
-    return {"status": "disabled", "reason": "auto_approval_removed"}
 
 
 # ── Knowledge Base Tasks ──────────────────────────────────────

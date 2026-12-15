@@ -9,10 +9,10 @@ import { cn } from "@/lib/utils";
 import { useAuth, ROLE_ROUTES, type UserRole } from "@/lib/auth-context";
 import { ThemeToggle } from "@/components/theme-toggle";
 import {
-  LayoutDashboard, Users, CheckSquare, TrendingUp, AlertTriangle,
-  ClipboardCheck, CreditCard, Link2, LogOut, Shield,
+  LayoutDashboard, Users, CheckSquare, TrendingUp,
+  ClipboardCheck, Link2, LogOut, Shield,
   BarChart3, ChevronLeft, ChevronRight,
-  Brain, UserCog, Phone, Settings, FileCheck,
+  Brain, UserCog, Settings, FileCheck,
 } from "lucide-react";
 
 interface NavItem {
@@ -28,17 +28,14 @@ const ALL_NAV_ITEMS: NavItem[] = [
   { href: "/dashboard", label: "Command Center", icon: LayoutDashboard },
   { href: "/dashboard/admin", label: "System Admin", icon: Shield },
   { href: "/dashboard/executive", label: "Executive View", icon: BarChart3 },
-  { href: "/dashboard/shadow-tickets", label: "Shadow Tickets", icon: AlertTriangle, badge: "AI", badgeVariant: "ai" },
   { href: "/dashboard/qa-review", label: "Reviewer Desk", icon: ClipboardCheck },
   { href: "/dashboard/profiles", label: "Customer Profiles", icon: Users },
   { href: "/dashboard/hitl", label: "Worker Queue", icon: CheckSquare, badge: "LIVE", badgeVariant: "live" },
   { href: "/dashboard/analytics", label: "Analytics", icon: TrendingUp },
   { href: "/dashboard/integrations", label: "Integrations", icon: Link2 },
-  { href: "/dashboard/subscriptions", label: "Subscription", icon: CreditCard },
   // ── Enterprise ──
   { href: "/dashboard/knowledge", label: "Knowledge Base", icon: Brain, section: "Enterprise", badge: "RAG", badgeVariant: "ai" },
   { href: "/dashboard/team", label: "Team", icon: UserCog, section: "Enterprise" },
-  { href: "/dashboard/voice", label: "Voice Agent", icon: Phone, section: "Enterprise", badge: "AI", badgeVariant: "ai" },
   { href: "/dashboard/settings", label: "Settings", icon: Settings, section: "Enterprise" },
   { href: "/dashboard/compliance", label: "Compliance", icon: FileCheck, section: "Enterprise" },
 ];

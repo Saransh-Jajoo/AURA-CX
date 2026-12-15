@@ -99,8 +99,21 @@ async def login(
     request: Request,
     response: Response,
 ):
-    user = await session.scalar(select(User).where(User.email == form_data.username.lower(), User.active.is_(True)))
+    email = form_data.username.lower()
+    user = await session.scalar(select(User).where(User.email == email, User.active.is_(True)))
     if user is None or not verify_password(form_data.password, user.hashed_password):
+        if user and user.tenant_id:
+            await set_tenant_context(session, user.tenant_id)
+            session.add(
+                AuditEvent(
+                    tenant_id=user.tenant_id,
+                    user_id=user.id,
+                    action="auth.login_failure",
+                    resource_type="user",
+                    resource_id=user.id,
+                )
+            )
+            await session.commit()
         raise HTTPException(status_code=401, detail="Incorrect email or password")
     user.last_login = datetime.now(timezone.utc)
     if user.tenant_id:

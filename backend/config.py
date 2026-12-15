@@ -73,11 +73,7 @@ class Settings(BaseSettings):
     HDBSCAN_MIN_CLUSTER_SIZE: int = 5
     HDBSCAN_MIN_SAMPLES: int = 3
 
-    # ── Stripe ───────────────────────────────────────────────
-    STRIPE_SECRET_KEY: str = ""
-    STRIPE_PRICE_STARTER: str = ""
-    STRIPE_PRICE_PRO: str = ""
-    STRIPE_PRICE_ENTERPRISE: str = ""
+    LEGACY_SOCIAL_CONNECTORS_ENABLED: bool = False
 
     # ── Redis / Celery ───────────────────────────────────────
     REDIS_URL: str = "redis://redis:6379/0"
@@ -116,10 +112,6 @@ class Settings(BaseSettings):
     SMTP_PASS: str = ""
 
     ORIGINAL_COMPLAINT_RETENTION_DAYS: int = 90
-
-    # ── Campaign Engine ──────────────────────────────────────
-    SENTIMENT_DROP_THRESHOLD: float = -0.40
-    CHURN_RISK_THRESHOLD: float = 0.65
 
     # ── Social Monitor ───────────────────────────────────────
     X_BEARER_TOKEN: str = ""

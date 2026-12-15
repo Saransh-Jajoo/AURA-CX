@@ -20,6 +20,7 @@ from models import CustomerProfile, RLHFSignal, Ticket, TenantConfig, TicketMess
 from security import assert_tenant, require_roles
 from services.ai_providers import tenant_provider_configs
 from services import ai_service
+from services.ai_service import AIConfigurationError, record_rlhf_signal
 from services.dispatch import dispatch_ticket_email
 from services.original_text import decrypt_original, enrich_draft_for_reviewer
 from services.realtime import manager, ticket_to_dict
@@ -36,6 +37,37 @@ class EditRequest(BaseModel):
 
 class ApproveRequest(BaseModel):
     response_text: str | None = Field(default=None, min_length=1, max_length=4000)
+
+
+class DraftPreviewRequest(BaseModel):
+    channel: str
+    customer_name: str = Field(max_length=255)
+    message: str = Field(min_length=1, max_length=20000)
+    product: str = Field(max_length=255)
+    tenant_id: str | None = None
+
+    @field_validator("channel")
+    @classmethod
+    def validate_channel_preview(cls, value: str) -> str:
+        value = value.lower().strip()
+        if value not in {"x", "reddit", "gmail", "whatsapp", "web_form", "email"}:
+            raise ValueError("unsupported channel")
+        return value
+
+
+class RLHFRequest(BaseModel):
+    ticket_id: str
+    signal_type: str
+    original_draft: str
+    edited_draft: str | None = None
+    tenant_id: str | None = None
+
+    @field_validator("signal_type")
+    @classmethod
+    def validate_signal_type(cls, value: str) -> str:
+        if value not in {"positive", "corrective", "escalated"}:
+            raise ValueError("signal_type must be positive, corrective, or escalated")
+        return value
 
 
 class HandoffRequest(BaseModel):
@@ -280,6 +312,59 @@ async def get_ticket_timeline(
         )
     ).all()
     return {"ticket": ticket_to_dict(ticket), "events": [_timeline_item(event) for event in events]}
+
+
+@router.post("/tickets/preview-draft")
+async def preview_draft(
+    req: DraftPreviewRequest,
+    user: Annotated[User, Depends(require_roles("tenant_admin", "support_agent", "qa_reviewer"))],
+    session: Annotated[AsyncSession, Depends(get_session)],
+):
+    tenant_id = assert_tenant(user, req.tenant_id)
+    config = await session.scalar(select(TenantConfig).where(TenantConfig.tenant_id == tenant_id))
+    try:
+        return await ai_service.generate_draft(
+            tenant_id=tenant_id,
+            ticket={
+                "channel": req.channel,
+                "customer_name": req.customer_name,
+                "message": req.message,
+                "product": req.product,
+            },
+            provider_configs=tenant_provider_configs(config),
+            preferred_provider=config.ai_provider if config else None,
+            fallback_order=config.ai_fallback_order if config else None,
+            brand_tone=config.brand_tone if config else None,
+        )
+    except AIConfigurationError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.post("/tickets/rlhf")
+async def submit_rlhf_signal(
+    req: RLHFRequest,
+    user: Annotated[User, Depends(require_roles("tenant_admin", "qa_reviewer", "support_agent"))],
+    session: Annotated[AsyncSession, Depends(get_session)],
+):
+    tenant_id = assert_tenant(user, req.tenant_id)
+    session.add(
+        RLHFSignal(
+            tenant_id=tenant_id,
+            ticket_id=req.ticket_id,
+            user_id=user.id,
+            signal_type=req.signal_type,
+            original_draft=req.original_draft,
+            edited_draft=req.edited_draft,
+        )
+    )
+    await session.commit()
+    return await record_rlhf_signal(
+        tenant_id=tenant_id,
+        ticket_id=req.ticket_id,
+        signal_type=req.signal_type,
+        original_draft=req.original_draft,
+        edited_draft=req.edited_draft,
+    )
 
 
 @router.post("/tickets/{ticket_id}/draft")

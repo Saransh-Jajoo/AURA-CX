@@ -10,7 +10,6 @@ import { Sidebar } from "@/components/sidebar";
 import { PipelineTracker } from "@/components/pipeline-tracker";
 import { AlertBanner } from "@/components/alert-banner";
 import { ThemeToggleCompact } from "@/components/theme-toggle";
-import { fetchShadowTickets } from "@/lib/api";
 import {
   Bell, LayoutDashboard, Ticket, BarChart3,
   Brain, Users, Settings, ClipboardCheck, Link2,
@@ -37,7 +36,6 @@ const NAV_TABS = [
   { href: "/dashboard/hitl", label: "Cases", icon: Ticket },
   { href: "/dashboard/qa-review", label: "Review", icon: ClipboardCheck },
   { href: "/dashboard/analytics", label: "Risk", icon: BarChart3 },
-  { href: "/dashboard/shadow-tickets", label: "Training", icon: Brain },
   { href: "/dashboard/profiles", label: "Customers", icon: Users },
   { href: "/dashboard/integrations", label: "Channels", icon: Link2 },
 ];
@@ -82,35 +80,10 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     }
   }, [user, pathname, router]);
 
-  // Fetch shadow ticket alerts from real API
-  useEffect(() => {
-    let mounted = true;
-    async function loadAlerts() {
-      try {
-        const data = await fetchShadowTickets();
-        if (mounted && data.shadow_tickets?.length > 0) {
-          const critical = data.shadow_tickets.find((s) => s.severity === "critical");
-          if (critical) {
-            setAlertMessage(
-              `HDBSCAN Shadow Ticket Detected: ${critical.title} — Urgent Investigation Required.`
-            );
-            setAlertVisible(true);
-          }
-        }
-      } catch {
-        setAlertMessage("");
-      }
-    }
-    loadAlerts();
-    return () => { mounted = false; };
-  }, []);
-
   // Cycle pipeline stage based on route context
   useEffect(() => {
     const nextStage = pathname.includes("hitl")
       ? 4
-      : pathname.includes("shadow-tickets")
-      ? 3
       : pathname.includes("analytics")
       ? 5
       : pathname.includes("profiles")

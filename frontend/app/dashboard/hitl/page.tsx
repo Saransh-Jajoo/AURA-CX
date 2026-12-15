@@ -446,7 +446,7 @@ export default function HITLPage() {
                         />
                       ) : (
                         <div className="space-y-3 text-sm leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap">
-                          {editDraft || item.ai_draft || "Draft pending from /api/v1/ai/draft."}
+                          {editDraft || item.ai_draft || "Draft pending from /api/v1/tickets/preview-draft."}
                         </div>
                       )}
 

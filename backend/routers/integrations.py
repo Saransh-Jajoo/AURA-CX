@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings
 from database import get_session
-from models import IntegrationSource, PlatformAPIConnection, User
+from models import AuditEvent, IntegrationSource, PlatformAPIConnection, User
 from security import assert_tenant, require_roles, verify_password
 from services.encryption import decrypt_value, encrypt_value
 
@@ -89,6 +89,16 @@ async def add_integration(
         webhook_signing_secret_enc=encrypt_value(secret),
     )
     session.add(source)
+    session.add(
+        AuditEvent(
+            tenant_id=tenant_id,
+            user_id=user.id,
+            action="integration.source.create",
+            resource_type="integration_source",
+            resource_id=source.id,
+            details={"platform": body.platform, "identifier": body.identifier},
+        )
+    )
     await session.commit()
     payload = integration_to_dict(source)
     payload["webhook_secret"] = secret
@@ -113,6 +123,33 @@ async def update_integration(
     source.filters = body.filters
     await session.commit()
     return {"status": "updated", "source": integration_to_dict(source)}
+
+
+@router.post("/integrations/{source_id}/rotate-secret")
+async def rotate_webhook_secret(
+    source_id: str,
+    user: Annotated[User, Depends(require_roles("tenant_admin", "executive"))],
+    session: Annotated[AsyncSession, Depends(get_session)],
+):
+    source = await session.get(IntegrationSource, source_id)
+    if source is None:
+        raise HTTPException(status_code=404, detail="Integration not found")
+    assert_tenant(user, source.tenant_id)
+    secret = secrets.token_urlsafe(32)
+    source.webhook_signing_secret_enc = encrypt_value(secret)
+    session.add(
+        AuditEvent(
+            tenant_id=source.tenant_id,
+            user_id=user.id,
+            action="integration.source.rotate_secret",
+            resource_type="integration_source",
+            resource_id=source.id,
+        )
+    )
+    await session.commit()
+    payload = integration_to_dict(source)
+    payload["webhook_secret"] = secret
+    return {"status": "rotated", "source": payload}
 
 
 @router.delete("/integrations/{source_id}")

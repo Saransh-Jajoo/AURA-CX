@@ -102,3 +102,30 @@ async def init_db() -> None:
                 )
 
         await session.commit()
+
+
+async def assert_limited_db_role() -> dict:
+    """Ensure the API pool uses the restricted aura_app role (not owner / BYPASSRLS)."""
+    import os
+
+    from sqlalchemy import text
+
+    if os.environ.get("SKIP_DB_ROLE_CHECK", "").lower() in {"1", "true", "yes"}:
+        return {"skipped": True}
+    async with SessionLocal() as session:
+        row = (
+            await session.execute(
+                text(
+                    "SELECT current_user, "
+                    "(SELECT rolbypassrls FROM pg_roles WHERE rolname = current_user), "
+                    "(SELECT rolsuper FROM pg_roles WHERE rolname = current_user)"
+                )
+            )
+        ).one()
+        user, bypass, superuser = row[0], bool(row[1]), bool(row[2])
+        if user != "aura_app" or bypass or superuser:
+            raise RuntimeError(
+                f"DATABASE_URL must use limited role aura_app (current_user={user!r}, "
+                f"rolbypassrls={bypass}, rolsuper={superuser})"
+            )
+        return {"current_user": user, "rolbypassrls": bypass, "rolsuper": superuser}

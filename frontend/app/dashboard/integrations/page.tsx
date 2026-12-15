@@ -44,6 +44,11 @@ interface SetupGuideStep {
 
 type PlatformKey = "gmail" | "web_form" | "x" | "reddit" | "threads";
 
+const LEGACY_SOCIAL_CONNECTORS = process.env.NEXT_PUBLIC_LEGACY_SOCIAL_CONNECTORS === "true";
+const ALLOWED_PLATFORMS: PlatformKey[] = LEGACY_SOCIAL_CONNECTORS
+  ? ["gmail", "web_form", "x", "reddit", "threads"]
+  : ["gmail", "web_form"];
+
 type IntegrationTab = {
   id: "connect" | "monitor";
   label: string;
@@ -486,7 +491,7 @@ function WebhookInfoPanel({ source }: { source: IntegrationSource & { webhook_se
 function MonitorSourcesTab() {
   const [adding, setAdding] = useState(false);
   const [newSource, setNewSource] = useState<IntegrationSource | null>(null);
-  const [form, setForm] = useState({ platform: "x", identifier: "", label: "" });
+  const [form, setForm] = useState({ platform: ALLOWED_PLATFORMS[0], identifier: "", label: "" });
   const [error, setError] = useState("");
 
   const authHeaders = (): Record<string, string> => {
@@ -579,12 +584,12 @@ function MonitorSourcesTab() {
                 <select
                   title="Platform"
                   value={form.platform}
-                  onChange={(e) => setForm({ ...form, platform: e.target.value })}
+                  onChange={(e) => setForm({ ...form, platform: e.target.value as PlatformKey })}
                   className="w-full px-3 py-2.5 rounded-[var(--radius-md)] bg-[var(--bg-inset)] border border-[var(--border-subtle)] text-sm text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]/20"
                 >
-                  <option value="x">X / Twitter</option>
-                  <option value="reddit">Reddit</option>
-                  <option value="gmail">Gmail / Email</option>
+                  {ALLOWED_PLATFORMS.filter((p) => p !== "web_form").map((p) => (
+                    <option key={p} value={p}>{PLATFORM_META[p]?.label || p}</option>
+                  ))}
                 </select>
               </div>
               <div className="md:col-span-2">
@@ -615,7 +620,7 @@ function MonitorSourcesTab() {
       {loading ? (
         Array.from({ length: 3 }).map((_, i) => <div key={i} className="skeleton h-20 rounded-[var(--radius-lg)]" />)
       ) : (
-        (["x", "reddit", "gmail"] as const).map((platform) => {
+        ALLOWED_PLATFORMS.filter((p) => p !== "web_form").map((platform) => {
           const meta = PLATFORM_META[platform];
           const items = sourceList.filter((s) => s.platform === platform);
           const Icon = meta.icon;
@@ -797,10 +802,14 @@ export default function IntegrationsPage() {
               Array.from({ length: 4 }).map((_, i) => <div key={i} className="skeleton h-16 rounded-[var(--radius-lg)]" />)
             ) : platforms ? (
               <>
-                <PlatformCard platformKey="x" status={platforms.x as AnyPlatformStatus} onSave={handleSavePlatform} saving={saving} />
-                <PlatformCard platformKey="reddit" status={platforms.reddit as AnyPlatformStatus} onSave={handleSavePlatform} saving={saving} />
+                {LEGACY_SOCIAL_CONNECTORS && (
+                  <>
+                    <PlatformCard platformKey="x" status={platforms.x as AnyPlatformStatus} onSave={handleSavePlatform} saving={saving} />
+                    <PlatformCard platformKey="reddit" status={platforms.reddit as AnyPlatformStatus} onSave={handleSavePlatform} saving={saving} />
+                    <PlatformCard platformKey="threads" status={platforms.threads as AnyPlatformStatus} onSave={handleSavePlatform} saving={saving} />
+                  </>
+                )}
                 <PlatformCard platformKey="gmail" status={platforms.gmail as AnyPlatformStatus} onSave={handleSavePlatform} saving={saving} />
-                <PlatformCard platformKey="threads" status={platforms.threads as AnyPlatformStatus} onSave={handleSavePlatform} saving={saving} />
               </>
             ) : null}
           </motion.div>

@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from database import get_session
 from models import Ticket, TicketMessage, User
 from security import assert_tenant, require_roles
-from services.clustering import detect_clusters, shadow_tickets_from_clusters
+from services.clustering import detect_clusters
 
 router = APIRouter()
 
@@ -36,18 +36,6 @@ async def get_clusters(
     scoped_tenant = assert_tenant(user, tenant_id)
     clusters = await detect_clusters(session, scoped_tenant)
     return {"clusters": clusters, "total": len(clusters), "anomalies": sum(1 for item in clusters if item["is_anomaly"])}
-
-
-@router.get("/analytics/shadow-tickets")
-async def get_shadow_tickets(
-    user: Annotated[User, Depends(require_roles(*_ADMIN_ROLES))],
-    session: Annotated[AsyncSession, Depends(get_session)],
-    tenant_id: str | None = None,
-):
-    scoped_tenant = assert_tenant(user, tenant_id)
-    clusters = await detect_clusters(session, scoped_tenant)
-    shadows = shadow_tickets_from_clusters(clusters)
-    return {"shadow_tickets": shadows, "total": len(shadows)}
 
 
 @router.get("/analytics/trends")

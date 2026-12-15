@@ -14,7 +14,6 @@ import type {
   ResolutionTimeData,
   RLHFResponse,
   RLHFSignal,
-  ShadowTicket,
   SLACompliance,
   Ticket,
   ThreadState,
@@ -132,14 +131,14 @@ export async function generateAIDraft(ticketData: {
   message: string;
   product: string;
 }): Promise<AIDraftResponse> {
-  return request("/api/v1/ai/draft", {
+  return request("/api/v1/tickets/preview-draft", {
     method: "POST",
     body: JSON.stringify(ticketData),
   });
 }
 
 export async function sendRLHFSignal(signal: RLHFSignal): Promise<RLHFResponse> {
-  return request("/api/v1/ai/rlhf", {
+  return request("/api/v1/tickets/rlhf", {
     method: "POST",
     body: JSON.stringify(signal),
   });
@@ -155,10 +154,6 @@ export async function fetchProfile(id: string): Promise<GoldenProfile> {
 
 export async function fetchClusters(): Promise<{ clusters: ClusterData[]; total: number; anomalies: number }> {
   return request("/api/v1/analytics/clusters");
-}
-
-export async function fetchShadowTickets(): Promise<{ shadow_tickets: ShadowTicket[]; total: number }> {
-  return request("/api/v1/analytics/shadow-tickets");
 }
 
 export async function fetchTrends(
