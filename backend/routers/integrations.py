@@ -14,7 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config import settings
 from database import get_session
 from models import IntegrationSource, PlatformAPIConnection, User
-from security import assert_tenant, hash_password, require_roles, verify_password
+from security import assert_tenant, require_roles, verify_password
+from services.encryption import decrypt_value, encrypt_value
 
 router = APIRouter()
 
@@ -35,7 +36,7 @@ class IntegrationSourceIn(BaseModel):
 
 
 def integration_to_dict(source: IntegrationSource, include_url: bool = True) -> dict:
-    webhook_path = f"/api/v1/webhooks/{source.tenant_id}/{source.platform}"
+    webhook_path = f"/api/v1/webhooks/sources/{source.id}"
     return {
         "id": source.id,
         "tenant_id": source.tenant_id,
@@ -85,7 +86,7 @@ async def add_integration(
         label=body.label,
         active=body.active,
         filters=body.filters,
-        webhook_secret_hash=hash_password(secret),
+        webhook_signing_secret_enc=encrypt_value(secret),
     )
     session.add(source)
     await session.commit()

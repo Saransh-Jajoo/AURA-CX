@@ -193,7 +193,29 @@ class IntegrationSource(Base):
     filters: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
     active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     webhook_secret_hash: Mapped[str | None] = mapped_column(String(255))
+    webhook_signing_secret_enc: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class IngestionEvent(Base):
+    """Raw webhook ingestion queue (HTTP 202); processed asynchronously without LLM on request path."""
+    __tablename__ = "ingestion_events"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "source_id", "dedup_key", name="uq_ingestion_dedup"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=lambda: new_id("ing"))
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), index=True, nullable=False)
+    source_id: Mapped[str] = mapped_column(ForeignKey("integration_sources.id", ondelete="CASCADE"), index=True, nullable=False)
+    channel: Mapped[str] = mapped_column(String(128), nullable=False)
+    dedup_key: Mapped[str] = mapped_column(String(512), nullable=False)
+    payload_json: Mapped[dict] = mapped_column(JSON, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="pending", index=True, nullable=False)
+    error_message: Mapped[str | None] = mapped_column(Text)
+    retry_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    ticket_id: Mapped[str | None] = mapped_column(ForeignKey("tickets.id", ondelete="SET NULL"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class PlatformAPIConnection(Base):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from datetime import datetime, timezone, timedelta
@@ -14,7 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings
 from database import get_session
-from models import CustomerProfile, EmailVerificationToken, IntegrationSource, TenantConfig, Ticket, User
+from models import CustomerProfile, EmailVerificationToken, IngestionEvent, IntegrationSource, TenantConfig, Ticket, User
+from services.webhook_secrets import signing_secret_for_source
 from routers.integrations import verify_webhook_source
 from security import assert_tenant, require_roles, verify_webhook_signature
 from services import ai_service
@@ -359,6 +361,68 @@ async def process_webhook_payload(
     
     await manager.broadcast(tenant_id, {"type": "new_ticket", "ticket": ticket_to_dict(ticket)})
     return ticket
+
+
+@router.post("/webhooks/sources/{source_id}", status_code=202)
+async def ingest_webhook_by_source(
+    source_id: str,
+    request: Request,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    x_aura_webhook_signature: Annotated[str | None, Header(alias="X-Aura-Webhook-Signature")] = None,
+):
+    """Accept signed webhook for a specific integration source (tenant derived from source, not URL)."""
+    body = await request.body()
+    source = await session.get(IntegrationSource, source_id)
+    if source is None or not source.active:
+        raise HTTPException(status_code=404, detail="Unknown or inactive integration source")
+
+    from database import set_tenant_context
+
+    await set_tenant_context(session, source.tenant_id)
+
+    secret = signing_secret_for_source(source)
+    if not secret:
+        raise HTTPException(status_code=500, detail="Webhook signing not configured for this source")
+    if not x_aura_webhook_signature or not verify_webhook_signature(secret, body, x_aura_webhook_signature):
+        raise HTTPException(status_code=401, detail="Invalid webhook signature")
+
+    try:
+        payload_dict = json.loads(body.decode("utf-8"))
+        payload = WebhookPayload(**payload_dict)
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid payload: {exc}") from exc
+
+    channel = (payload.channel or source.platform).lower()
+    dedup_key = payload.external_id or f"{channel}:{payload.sender_id}:{hashlib.sha256(body).hexdigest()[:32]}"
+
+    event = IngestionEvent(
+        tenant_id=source.tenant_id,
+        source_id=source.id,
+        channel=channel,
+        dedup_key=dedup_key,
+        payload_json=payload.model_dump(),
+        status="pending",
+    )
+    try:
+        session.add(event)
+        await session.commit()
+    except Exception:
+        await session.rollback()
+        existing = await session.scalar(
+            select(IngestionEvent).where(
+                IngestionEvent.tenant_id == source.tenant_id,
+                IngestionEvent.source_id == source.id,
+                IngestionEvent.dedup_key == dedup_key,
+            )
+        )
+        if existing:
+            return {"status": "duplicate", "event_id": existing.id}
+        raise
+
+    from celery_app import process_ingestion_event
+
+    process_ingestion_event.delay(event.id)
+    return {"status": "accepted", "event_id": event.id}
 
 
 @router.post("/webhooks/{tenant_id}/{channel}")
