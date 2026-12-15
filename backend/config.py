@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     BOOTSTRAP_TENANT_NAME: str = "AURA-CX Workspace"
     BOOTSTRAP_ADMIN_EMAIL: str = ""
     BOOTSTRAP_ADMIN_PASSWORD: str = ""
+    # Seeded only when ENVIRONMENT=development and value is non-empty (see database.init_db).
+    BOOTSTRAP_DEMO_PASSWORD: str = ""
 
     WEBHOOK_SIGNING_SECRET: str = ""
     WEBHOOK_MAX_BYTES: int = 200_000

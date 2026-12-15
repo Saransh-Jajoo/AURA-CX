@@ -14,7 +14,6 @@ from models import Base, Tenant, User
 engine = create_async_engine(settings.DATABASE_URL, pool_pre_ping=True)
 SessionLocal = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
-DEMO_LOGIN_PASSWORD = "AuraBank@2026"
 DEMO_USERS = [
     ("superadmin@aurabank.test", "Platform Super Admin", "super_admin", "SA", "Platform Operations"),
     ("admin@aurabank.test", "Bank Tenant Admin", "tenant_admin", "TA", "Bank Administration"),
@@ -151,28 +150,23 @@ async def init_db() -> None:
                     )
                 )
 
-        for email, name, role, avatar, department in DEMO_USERS:
-            existing = await session.scalar(select(User).where(User.email == email))
-            if existing is None:
+        if settings.ENVIRONMENT.lower() == "development" and settings.BOOTSTRAP_DEMO_PASSWORD:
+            demo_password = settings.BOOTSTRAP_DEMO_PASSWORD
+            for email, name, role, avatar, department in DEMO_USERS:
+                existing = await session.scalar(select(User).where(User.email == email))
+                if existing is not None:
+                    continue
                 session.add(
                     User(
                         tenant_id=settings.BOOTSTRAP_TENANT_ID,
                         email=email,
                         name=name,
-                        hashed_password=_hash_password(DEMO_LOGIN_PASSWORD),
+                        hashed_password=_hash_password(demo_password),
                         role=role,
                         avatar=avatar,
                         department=department,
                         active=True,
                     )
                 )
-            else:
-                existing.tenant_id = settings.BOOTSTRAP_TENANT_ID
-                existing.name = name
-                existing.role = role
-                existing.avatar = avatar
-                existing.department = department
-                existing.active = True
-                existing.hashed_password = _hash_password(DEMO_LOGIN_PASSWORD)
 
         await session.commit()
