@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import pytest_asyncio
 from sqlalchemy.engine.url import make_url
 
 _BACKEND_ROOT = Path(__file__).resolve().parents[1]
@@ -101,14 +102,15 @@ async def _drop_all_tables() -> None:
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
+    await engine.dispose()
 
 
-@pytest.fixture
-def reset_test_schema():
+@pytest_asyncio.fixture
+async def reset_test_schema():
     """Drop all tables on the *_test database only (never touches non-test DBs)."""
-    asyncio.run(_drop_all_tables())
+    await _drop_all_tables()
     yield
-    asyncio.run(_drop_all_tables())
+    await _drop_all_tables()
 
 
 @pytest.fixture(autouse=True)
