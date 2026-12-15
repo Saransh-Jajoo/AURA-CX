@@ -206,6 +206,28 @@ def require_scopes(*required_scopes: str):
     return checker
 
 
+async def audit_super_admin_tenant_access(
+    session: AsyncSession,
+    user: User,
+    tenant_id: str,
+    *,
+    action: str = "super_admin.tenant_scope",
+) -> None:
+    """Record audited super-admin cross-tenant scope (explicit path for RLS override)."""
+    from models import AuditEvent
+
+    session.add(
+        AuditEvent(
+            tenant_id=tenant_id,
+            user_id=user.id,
+            action=action,
+            resource_type="tenant",
+            resource_id=tenant_id,
+            details={"actor_role": user.role, "actor_email": user.email},
+        )
+    )
+
+
 def assert_tenant(user: User, tenant_id: str | None) -> str:
     if user.role == "super_admin" and tenant_id:
         return tenant_id
