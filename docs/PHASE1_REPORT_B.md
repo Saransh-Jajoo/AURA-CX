@@ -68,7 +68,15 @@ cd frontend && npm ci && npm run build && npm run lint
 
 ## CI (GitHub Actions)
 
-**UNVERIFIED** until push completes — see run URL in deliverable message after `git push`.
+**PR:** https://github.com/Saransh-Jajoo/AURA-CX/pull/2  
+**Run (success):** https://github.com/Saransh-Jajoo/AURA-CX/actions/runs/49520386054  
+
+| Job | Result | Duration |
+|-----|--------|----------|
+| `backend-tests` | ✓ | ~1m57s — **42 passed** (same as local) |
+| `frontend-build` | ✓ | ~1m19s — `npm ci` + `npm run build` |
+
+**Not in CI:** `npm run lint` (workflow has no lint step; local lint **9 errors, 29 warnings**).
 
 ---
 
