@@ -90,8 +90,11 @@ jobs:
         run: |
           npm ci
           npx playwright install chromium
+      - name: Build for Playwright
+        working-directory: frontend
+        run: npm run build
       - name: Run smoke tests
         working-directory: frontend
         env:
-          PLAYWRIGHT_BASE_URL: http://localhost:3000
+          CI: "true"
         run: npx playwright test tests/e2e/smoke.spec.ts --project=chromium
