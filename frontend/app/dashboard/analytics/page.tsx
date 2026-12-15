@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, Suspense, lazy, useCallback } from "react";
+import { useAsyncResource } from "@/lib/use-async-resource";
 import { motion, AnimatePresence } from "framer-motion";
 import { cn } from "@/lib/utils";
 import { useTheme } from "next-themes";
@@ -474,29 +475,27 @@ function AgentsTab() {
 
 // ── Tab 4: AI Insights ────────────────────────────────────────
 function InsightsTab({ isDark }: { isDark: boolean }) {
-  const [clusters, setClusters] = useState<ClusterData[]>([]);
-  const [recommendations, setRecommendations] = useState<AIRecommendation[]>([]);
-  const [recSource, setRecSource] = useState<string>("");
-  const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [refreshTick, setRefreshTick] = useState(0);
 
-  const load = useCallback(async (silent = false) => {
-    if (!silent) setLoading(true);
-    else setRefreshing(true);
-    try {
-      const [clusterRes, recRes] = await Promise.all([fetchClusters(), fetchRecommendations()]);
-      setClusters(clusterRes.clusters || []);
-      setRecommendations(recRes.recommendations || []);
-      setRecSource(recRes.source || "");
-    } catch {
-      // ignore
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
+  const { data: insights, loading, reload } = useAsyncResource(async () => {
+    const [clusterRes, recRes] = await Promise.all([fetchClusters(), fetchRecommendations()]);
+    return {
+      clusters: clusterRes.clusters || [],
+      recommendations: recRes.recommendations || [],
+      recSource: recRes.source || "",
+    };
+  }, [refreshTick]);
+  const clusters = insights?.clusters || [];
+  const recommendations = insights?.recommendations || [];
+  const recSource = insights?.recSource || "";
+  const load = (silent = false) => {
+    if (silent) setRefreshing(true);
+    setRefreshTick((n) => n + 1);
+    if (silent) {
+      setTimeout(() => setRefreshing(false), 500);
     }
-  }, []);
-
-  useEffect(() => { load(); }, [load]);
+  };
 
   return (
     <div className="space-y-5">

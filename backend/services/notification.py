@@ -71,9 +71,14 @@ async def _send_email(
     smtp_pass = delivery_config.get("smtp_pass") or settings.SMTP_PASS
     smtp_port = int(delivery_config.get("smtp_port") or settings.SMTP_PORT)
 
+    if settings.SMTP_TEST_SINK:
+        from services.smtp_test_sink import record_send
+
+        record_send(address=address, subject=subject, text_body=text_body, html_body=html_body)
+        return True
+
     if not smtp_host or not smtp_user:
         logger.warning("SMTP not configured — skipping email to %s", address)
-        # In dev: just log the message
         logger.info("DEV EMAIL to %s:\nSubject: %s\n%s", address, subject, text_body)
         return False
 

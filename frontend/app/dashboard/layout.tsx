@@ -18,12 +18,13 @@ import {
 
 /* ── Custom hook: detect screen width breakpoints ──────── */
 function useMediaQuery(query: string) {
-  const [matches, setMatches] = useState(false);
+  const [matches, setMatches] = useState(() =>
+    typeof window !== "undefined" ? window.matchMedia(query).matches : false,
+  );
   useEffect(() => {
     if (typeof window === "undefined") return;
     const mql = window.matchMedia(query);
     const handler = (e: MediaQueryListEvent) => setMatches(e.matches);
-    setMatches(mql.matches);
     mql.addEventListener("change", handler);
     return () => mql.removeEventListener("change", handler);
   }, [query]);
@@ -58,7 +59,9 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
   // Auto-collapse sidebar on tablet
   useEffect(() => {
-    if (isTablet) setCollapsed(true);
+    if (!isTablet) return;
+    const id = requestAnimationFrame(() => setCollapsed(true));
+    return () => cancelAnimationFrame(id);
   }, [isTablet]);
 
   // Auth guard

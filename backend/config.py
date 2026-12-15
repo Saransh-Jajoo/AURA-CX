@@ -109,10 +109,13 @@ class Settings(BaseSettings):
     TWILIO_PHONE_NUMBER: str = ""
 
     # Email delivery for HITL approvals / private threads.
+    SMTP_TEST_SINK: bool = False
     SMTP_HOST: str = ""
     SMTP_PORT: int = 587
     SMTP_USER: str = ""
     SMTP_PASS: str = ""
+
+    ORIGINAL_COMPLAINT_RETENTION_DAYS: int = 90
 
     # ── Campaign Engine ──────────────────────────────────────
     SENTIMENT_DROP_THRESHOLD: float = -0.40

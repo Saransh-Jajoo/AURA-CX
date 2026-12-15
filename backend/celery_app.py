@@ -216,6 +216,16 @@ def process_ingestion_event(self, event_id: str):
         raise self.retry(exc=exc, countdown=countdown) from exc
 
 
+@celery_app.task(name="tasks.privacy.purge_original_complaints")
+def purge_original_complaints():
+    """Drop encrypted original complaint payloads past retention (Celery beat / manual)."""
+    import asyncio
+
+    from services.ingestion_worker import purge_original_complaints_async
+
+    return asyncio.run(purge_original_complaints_async())
+
+
 # ── Dead Letter Queue Handler ─────────────────────────────────
 @celery_app.task(name="tasks.dlq.handle_failed")
 def handle_failed_task(task_name: str, task_args: list, task_kwargs: dict, exception_info: str):

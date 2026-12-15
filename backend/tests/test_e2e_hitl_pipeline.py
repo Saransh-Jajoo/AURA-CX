@@ -1,4 +1,4 @@
-"""End-to-end: signed web_form webhook → worker → HITL → approve → audit + tenant isolation."""
+"""End-to-end acceptance: web_form → worker → HITL edit/approve → SMTP sink → audit → isolation."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from security import hash_password
 from services.auth_cookies import CSRF_COOKIE
 from services.encryption import encrypt_value
 from services.ingestion_worker import process_ingestion_event_async
+from services.smtp_test_sink import reset_sink, sink_messages
 
 
 WEBHOOK_SECRET = "test-source-webhook-secret-32chars!!"
@@ -33,13 +34,10 @@ async def api_client(reset_test_schema, monkeypatch):
     settings.BOOTSTRAP_DEMO_PASSWORD = DEMO_PASSWORD
     settings.BOOTSTRAP_ADMIN_EMAIL = ""
     settings.BOOTSTRAP_ADMIN_PASSWORD = ""
+    settings.SMTP_TEST_SINK = True
+    reset_sink()
 
     await init_db()
-
-    async def fake_email(**_kwargs):
-        return True
-
-    monkeypatch.setattr("services.notification._send_email", fake_email)
 
     from celery_app import process_ingestion_event
 
@@ -90,10 +88,10 @@ async def test_webform_to_hitl_approve_audit_and_tenant_isolation(api_client: As
     source_id = await _seed_source()
     payload = {
         "channel": "web_form",
-        "raw_content": "My UPI payment failed and money was debited",
+        "raw_content": "My UPI payment failed payer@oksbi and money was debited",
         "sender_id": "cust@example.com",
         "sender_name": "Priya Sharma",
-        "metadata": {"form_id": "contact-form"},
+        "metadata": {"form_id": "contact-form", "correlation_id": "e2e-corr-001"},
     }
     body = json.dumps(payload).encode()
     accepted = await api_client.post(
@@ -112,11 +110,23 @@ async def test_webform_to_hitl_approve_audit_and_tenant_isolation(api_client: As
 
     ticket_id = processed["ticket_id"]
     async with OwnerSessionLocal() as session:
-        assert await session.get(Ticket, ticket_id) is not None
+        ticket = await session.get(Ticket, ticket_id)
+        assert ticket is not None
+        assert ticket.rag_sources is not None
+        assert "payer@oksbi" not in (ticket.message or "")
 
     csrf = await _login_agent(api_client)
     hitl = await api_client.get("/api/v1/tickets/hitl")
     assert hitl.status_code == 200
+    assert any(item["id"] == ticket_id for item in hitl.json()["queue"])
+
+    edited = "We are reviewing your UPI payment issue and will follow up shortly."
+    edit_res = await api_client.post(
+        f"/api/v1/tickets/{ticket_id}/edit",
+        headers={"X-CSRF-Token": csrf},
+        json={"edited_draft": edited, "original_draft": "", "signal_type": "corrective"},
+    )
+    assert edit_res.status_code == 200
 
     approve = await api_client.post(
         f"/api/v1/tickets/{ticket_id}/approve",
@@ -126,7 +136,9 @@ async def test_webform_to_hitl_approve_audit_and_tenant_isolation(api_client: As
     assert approve.status_code == 200
     assert approve.json()["status"] == "sent"
     corr = approve.json()["correlation_id"]
-    assert corr
+    assert corr == "e2e-corr-001"
+    assert len(sink_messages()) == 1
+    assert sink_messages()[0]["to"] == "cust@example.com"
 
     async with SessionLocal() as session:
         await set_tenant_context(session, settings.BOOTSTRAP_TENANT_ID)
@@ -139,9 +151,8 @@ async def test_webform_to_hitl_approve_audit_and_tenant_isolation(api_client: As
             )
         ).all()
     actions = {row.action for row in rows}
-    assert "ticket.approved" in actions
-    assert "ticket.dispatch" in actions
-    corrs = {(row.details or {}).get("correlation_id") for row in rows}
+    assert {"ticket.edited", "ticket.approved", "ticket.send"} <= actions
+    corrs = {(row.details or {}).get("correlation_id") for row in rows if row.details}
     assert corrs == {corr}
 
     async with OwnerSessionLocal() as session:
@@ -169,3 +180,5 @@ async def test_webform_to_hitl_approve_audit_and_tenant_isolation(api_client: As
     isolated = await api_client.get("/api/v1/tickets/hitl")
     assert isolated.status_code == 200
     assert all(item["id"] != ticket_id for item in isolated.json()["queue"])
+    blocked = await api_client.get(f"/api/v1/tickets/{ticket_id}/original-message")
+    assert blocked.status_code in {403, 404}

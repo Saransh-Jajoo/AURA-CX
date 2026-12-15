@@ -9,6 +9,7 @@ import {
   AlertCircle, ExternalLink, Zap, Hash, Inbox, MessageSquare,
 } from "lucide-react";
 import { fetchPlatformConnections, pollPlatformConnectionsNow, updatePlatformConnection } from "@/lib/api";
+import { useAsyncResource } from "@/lib/use-async-resource";
 import type { PlatformConnections, XPlatformStatus, RedditPlatformStatus, GmailPlatformStatus, ThreadsPlatformStatus } from "@/lib/types";
 
 type AnyPlatformStatus = XPlatformStatus | RedditPlatformStatus | GmailPlatformStatus | ThreadsPlatformStatus;
@@ -328,20 +329,18 @@ function PlatformCard({
   saving: string | null;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const [fields, setFields] = useState<Record<string, string>>({});
   const config = PLATFORM_CREDENTIALS[platformKey];
   const meta = PLATFORM_META[platformKey];
   const Icon = meta?.icon || Link2;
   const isSaving = saving === platformKey;
 
-  // pre-fill defaults
-  useEffect(() => {
+  const [fields, setFields] = useState<Record<string, string>>(() => {
     const defaults: Record<string, string> = {};
-    config?.fields.forEach((f) => {
+    PLATFORM_CREDENTIALS[platformKey]?.fields.forEach((f) => {
       if (f.defaultValue) defaults[f.key] = f.defaultValue;
     });
-    setFields(defaults);
-  }, [config]);
+    return defaults;
+  });
 
   const handleSave = () => {
     const payload: Record<string, string> = {};
@@ -485,11 +484,9 @@ function WebhookInfoPanel({ source }: { source: IntegrationSource & { webhook_se
 // ── Monitor Sources Tab ────────────────────────────────────────
 
 function MonitorSourcesTab() {
-  const [sources, setSources] = useState<IntegrationSource[]>([]);
   const [adding, setAdding] = useState(false);
   const [newSource, setNewSource] = useState<IntegrationSource | null>(null);
   const [form, setForm] = useState({ platform: "x", identifier: "", label: "" });
-  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
   const authHeaders = (): Record<string, string> => {
@@ -502,15 +499,12 @@ function MonitorSourcesTab() {
     return h;
   };
 
-  const load = useCallback(() => {
-    setLoading(true);
-    fetch(`${API}/api/v1/integrations`, { headers: authHeaders() })
-      .then((r) => r.json())
-      .then((d) => setSources(d.sources || []))
-      .finally(() => setLoading(false));
+  const { data: sources, loading, reload } = useAsyncResource(async () => {
+    const r = await fetch(`${API}/api/v1/integrations`, { headers: authHeaders() });
+    const d = await r.json();
+    return (d.sources || []) as IntegrationSource[];
   }, []);
-
-  useEffect(() => { load(); }, [load]);
+  const sourceList = sources || [];
 
   const handleAdd = async () => {
     if (!form.identifier.trim()) {
@@ -533,7 +527,7 @@ function MonitorSourcesTab() {
       if (data.source?.webhook_secret) {
         setNewSource(data.source);
       }
-      load();
+      reload();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not add source.");
     }
@@ -542,7 +536,7 @@ function MonitorSourcesTab() {
   const handleRemove = async (id: string) => {
     await fetch(`${API}/api/v1/integrations/${id}`, { method: "DELETE", headers: authHeaders() });
     if (newSource?.id === id) setNewSource(null);
-    load();
+    reload();
   };
 
   return (
@@ -623,7 +617,7 @@ function MonitorSourcesTab() {
       ) : (
         (["x", "reddit", "gmail"] as const).map((platform) => {
           const meta = PLATFORM_META[platform];
-          const items = sources.filter((s) => s.platform === platform);
+          const items = sourceList.filter((s) => s.platform === platform);
           const Icon = meta.icon;
           return (
             <div key={platform} className="glass-card overflow-hidden">
@@ -692,17 +686,11 @@ export default function IntegrationsPage() {
   const [platforms, setPlatforms] = useState<PlatformConnections | null>(null);
   const [saving, setSaving] = useState<string | null>(null);
   const [savedPlatform, setSavedPlatform] = useState<string | null>(null);
-  const [loadingPlatforms, setLoadingPlatforms] = useState(true);
-
-  const loadPlatforms = useCallback(async () => {
-    try {
-      const data = await fetchPlatformConnections();
-      setPlatforms(data.platforms);
-    } catch { /* silent */ }
-    setLoadingPlatforms(false);
+  const { loading: loadingPlatforms } = useAsyncResource(async () => {
+    const data = await fetchPlatformConnections();
+    setPlatforms(data.platforms);
+    return data.platforms;
   }, []);
-
-  useEffect(() => { loadPlatforms(); }, [loadPlatforms]);
 
   const handleSavePlatform = async (platformKey: string, fields: Record<string, string>) => {
     setSaving(platformKey);

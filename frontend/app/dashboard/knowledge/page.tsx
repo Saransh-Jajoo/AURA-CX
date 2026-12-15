@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState } from "react";
+import { useAsyncResource } from "@/lib/use-async-resource";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Brain, FileText, Plus, Search, Trash2, Edit3, Archive, Eye,
@@ -17,16 +18,10 @@ const DOC_TYPE_ICONS: Record<string, React.ReactNode> = {
 };
 
 export default function KnowledgeBasePage() {
-  const [docs, setDocs] = useState<KBDocument[]>([]);
-  const [categories, setCategories] = useState<Record<string, number>>({});
-  const [gaps, setGaps] = useState<KBGap[]>([]);
   const [activeCategory, setActiveCategory] = useState<string>("all");
-  const [loading, setLoading] = useState(true);
   const [showCreate, setShowCreate] = useState(false);
   const [showGaps, setShowGaps] = useState(false);
   const [search, setSearch] = useState("");
-  const [total, setTotal] = useState(0);
-  const [unresolvedGaps, setUnresolvedGaps] = useState(0);
 
   // Form state
   const [formTitle, setFormTitle] = useState("");
@@ -35,28 +30,29 @@ export default function KnowledgeBasePage() {
   const [formType, setFormType] = useState("article");
   const [creating, setCreating] = useState(false);
 
-  const loadDocs = useCallback(async () => {
-    setLoading(true);
-    try {
+  const { data, loading, reload } = useAsyncResource(
+    async () => {
       const params: Record<string, string> = {};
       if (activeCategory !== "all") params.category = activeCategory;
-      const result = await fetchKBDocuments(params);
-      setDocs(result.documents || []);
-      setCategories(result.categories || {});
-      setTotal(result.total || 0);
-    } catch { /* ignore */ }
-    setLoading(false);
-  }, [activeCategory]);
-
-  const loadGaps = useCallback(async () => {
-    try {
-      const result = await fetchKBGaps(false);
-      setGaps(result.gaps || []);
-      setUnresolvedGaps(result.unresolved_count || 0);
-    } catch { /* ignore */ }
-  }, []);
-
-  useEffect(() => { loadDocs(); loadGaps(); }, [loadDocs, loadGaps]);
+      const [docRes, gapRes] = await Promise.all([
+        fetchKBDocuments(params),
+        fetchKBGaps(false),
+      ]);
+      return {
+        documents: docRes.documents || [],
+        categories: docRes.categories || {},
+        total: docRes.total || 0,
+        gaps: gapRes.gaps || [],
+        unresolved: gapRes.unresolved_count || 0,
+      };
+    },
+    [activeCategory],
+  );
+  const docs = (data?.documents || []) as KBDocument[];
+  const categories = data?.categories || {};
+  const total = data?.total || 0;
+  const gaps = (data?.gaps || []) as KBGap[];
+  const unresolvedGaps = data?.unresolved || 0;
 
   const handleCreate = async () => {
     if (!formTitle.trim() || !formBody.trim()) return;
@@ -65,7 +61,7 @@ export default function KnowledgeBasePage() {
       await createKBDocument({ title: formTitle, body: formBody, category: formCategory, doc_type: formType });
       setFormTitle(""); setFormBody(""); setFormCategory("general"); setFormType("article");
       setShowCreate(false);
-      await loadDocs();
+      reload();
     } catch { /* ignore */ }
     setCreating(false);
   };
@@ -73,7 +69,7 @@ export default function KnowledgeBasePage() {
   const handleArchive = async (id: string) => {
     try {
       await archiveKBDocument(id);
-      await loadDocs();
+      reload();
     } catch { /* ignore */ }
   };
 
@@ -139,7 +135,7 @@ export default function KnowledgeBasePage() {
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-[var(--text-muted)]" />
           <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search documents..." className="w-full pl-9 pr-3 py-2 text-xs bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-[var(--radius-md)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-primary)] transition-all" />
         </div>
-        <button onClick={loadDocs} className="p-2 rounded-[var(--radius-md)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card-hover)] transition-all">
+        <button onClick={() => reload()} className="p-2 rounded-[var(--radius-md)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-card-hover)] transition-all">
           <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
         </button>
       </div>

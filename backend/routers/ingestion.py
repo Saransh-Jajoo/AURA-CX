@@ -207,7 +207,10 @@ async def process_webhook_payload(
     if not any(_source_matches(source, payload) for source in sources):
         raise HTTPException(status_code=403, detail="Webhook did not match any active tenant listener")
 
+    from services.original_text import encrypt_original
+
     scrubbed = scrub_text(payload.raw_content)
+    original_enc = encrypt_original(payload.raw_content)
     from services.llm_gateway import new_correlation_id
 
     correlation_id = (payload.metadata or {}).get("correlation_id") or new_correlation_id("ing")
@@ -284,6 +287,7 @@ async def process_webhook_payload(
         customer_name=profile.name or payload.sender_name or payload.sender_id,
         customer_handle=payload.sender_id,
         message=scrubbed["cleaned_text"],
+        message_original_enc=original_enc,
         product=product,
         intent=str(classification.get("intent") or "unclassified")[:255],
         severity=str(classification.get("severity") or "medium")[:32],
@@ -331,7 +335,9 @@ async def process_webhook_payload(
             fallback_order=config.ai_fallback_order if config else None,
             brand_tone=config.brand_tone if config else None,
         )
-        ticket.ai_draft = draft["draft"]
+        from services.original_text import enrich_draft_for_reviewer
+
+        ticket.ai_draft = enrich_draft_for_reviewer(draft["draft"], ticket.pii_report or [])
         ticket.confidence = max(ticket.confidence, float(draft.get("confidence") or 0.0))
         ticket.rag_sources = draft.get("rag_sources") or []
     except LLMGatewayError as exc:
@@ -436,18 +442,38 @@ async def ingest_webhook_by_source(
     channel = (payload.channel or source.platform).lower()
     dedup_key = payload.external_id or f"{channel}:{payload.sender_id}:{hashlib.sha256(body).hexdigest()[:32]}"
 
+    from services.original_text import REDACTION_PLACEHOLDER, encrypt_original
+
+    body_text = body.decode("utf-8")
+    body_original_enc = encrypt_original(body_text)
+    safe_payload = payload.model_dump()
+    safe_payload["raw_content"] = REDACTION_PLACEHOLDER
+
+    existing = await session.scalar(
+        select(IngestionEvent).where(
+            IngestionEvent.tenant_id == source.tenant_id,
+            IngestionEvent.source_id == source.id,
+            IngestionEvent.dedup_key == dedup_key,
+        )
+    )
+    if existing:
+        return {"status": "duplicate", "event_id": existing.id}
+
     event = IngestionEvent(
         tenant_id=source.tenant_id,
         source_id=source.id,
         channel=channel,
         dedup_key=dedup_key,
-        payload_json=payload.model_dump(),
+        payload_json=safe_payload,
+        body_original_enc=body_original_enc,
         status="pending",
     )
+    from sqlalchemy.exc import IntegrityError
+
     try:
         session.add(event)
         await session.commit()
-    except Exception:
+    except IntegrityError:
         await session.rollback()
         existing = await session.scalar(
             select(IngestionEvent).where(

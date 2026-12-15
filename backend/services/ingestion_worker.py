@@ -50,7 +50,14 @@ async def _process_ticket(
         await _set_event_status(event_id, status="failed", error_message="source_missing")
         return {"status": "failed", "event_id": event_id}
 
-    payload = WebhookPayload(**event_head.payload_json)
+    import json
+
+    from services.original_text import decrypt_original
+
+    if event_head.body_original_enc:
+        payload = WebhookPayload(**json.loads(decrypt_original(event_head.body_original_enc)))
+    else:
+        payload = WebhookPayload(**event_head.payload_json)
     try:
         ticket = await process_webhook_payload(
             session=session,
@@ -84,3 +91,42 @@ async def _process_ticket(
             error_message=str(exc)[:1000],
         )
         raise exc
+
+
+async def purge_original_complaints_async() -> dict:
+    """Drop encrypted originals past retention (async; used by tests and Celery)."""
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy import select
+
+    from config import settings
+    from models import IngestionEvent, Ticket
+
+    cutoff = datetime.now(timezone.utc) - timedelta(days=settings.ORIGINAL_COMPLAINT_RETENTION_DAYS)
+    purged_tickets = 0
+    purged_events = 0
+    async with OwnerSessionLocal() as session:
+        tickets = (
+            await session.scalars(
+                select(Ticket).where(
+                    Ticket.message_original_enc.is_not(None),
+                    Ticket.received_at < cutoff,
+                )
+            )
+        ).all()
+        for ticket in tickets:
+            ticket.message_original_enc = None
+            purged_tickets += 1
+        events = (
+            await session.scalars(
+                select(IngestionEvent).where(
+                    IngestionEvent.body_original_enc.is_not(None),
+                    IngestionEvent.created_at < cutoff,
+                )
+            )
+        ).all()
+        for event in events:
+            event.body_original_enc = None
+            purged_events += 1
+        await session.commit()
+    return {"purged_tickets": purged_tickets, "purged_events": purged_events}

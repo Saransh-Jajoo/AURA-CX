@@ -20,11 +20,8 @@ from models import CustomerProfile, RLHFSignal, Ticket, TenantConfig, TicketMess
 from security import assert_tenant, require_roles
 from services.ai_providers import tenant_provider_configs
 from services import ai_service
-from services.notification import (
-    build_resolution_email_html,
-    delivery_config_from_tenant,
-    send_private_channel_message,
-)
+from services.dispatch import dispatch_ticket_email
+from services.original_text import decrypt_original, enrich_draft_for_reviewer
 from services.realtime import manager, ticket_to_dict
 
 router = APIRouter()
@@ -175,52 +172,13 @@ async def _ticket_email_recipient(session: AsyncSession, ticket: Ticket) -> str 
     return None
 
 
-async def _dispatch_email_resolution(
-    session: AsyncSession,
-    *,
-    ticket: Ticket,
-    user: User,
-    response_text: str,
-) -> bool:
+async def _resolve_recipient_or_400(session: AsyncSession, ticket: Ticket) -> str:
     recipient = await _ticket_email_recipient(session, ticket)
     if not recipient:
         if ticket.channel in {"gmail", "email", "web_form"}:
             raise HTTPException(status_code=400, detail="No customer email address found for this ticket")
-        return False
-
-    if not ticket.private_channel_token:
-        ticket.private_channel_token = secrets.token_urlsafe(48)
-
-    config = await session.scalar(select(TenantConfig).where(TenantConfig.tenant_id == ticket.tenant_id))
-    sent = await send_private_channel_message(
-        channel="email",
-        address=recipient,
-        subject=f"Re: Your support request {ticket.id}",
-        text_body=response_text,
-        html_body=build_resolution_email_html(
-            customer_name=ticket.customer_name,
-            ticket_summary=ticket.message,
-            resolution_note=response_text,
-            csat_url=f"{settings.FRONTEND_URL.rstrip('/')}/resolve/{ticket.private_channel_token}" if ticket.private_channel_token else settings.FRONTEND_URL.rstrip("/"),
-        ),
-        delivery_config=delivery_config_from_tenant(config),
-    )
-    if not sent:
-        raise HTTPException(status_code=502, detail="Email delivery failed or SMTP is not configured")
-    if sent:
-        session.add(
-            TicketMessage(
-                ticket_id=ticket.id,
-                tenant_id=ticket.tenant_id,
-                sender_role="agent",
-                sender_name=user.name,
-                content=response_text,
-                is_internal=False,
-            )
-        )
-        ticket.private_channel = ticket.private_channel or "email"
-        ticket.private_channel_address = ticket.private_channel_address or recipient
-    return sent
+        raise HTTPException(status_code=400, detail="No customer email address found for this ticket")
+    return recipient
 
 
 @router.get("/tickets")
@@ -361,15 +319,27 @@ async def approve_ticket(
     if not response_text:
         raise HTTPException(status_code=400, detail="No AI draft or response text available to send")
     from services.audit_log import write_audit
+    from services.dispatch import compute_send_idempotency_key
     from services.ticket_state import IllegalTicketTransition, assert_transition
+
+    corr = (ticket.event_metadata or {}).get("correlation_id")
+    idem = compute_send_idempotency_key(ticket.id, response_text)
+    if ticket.send_idempotency_key == idem and ticket.status in {"sent", "not_sent", "failed"}:
+        return {
+            "ticket_id": ticket.id,
+            "status": ticket.status,
+            "action": "dispatch_skipped_duplicate",
+            "notification_sent": ticket.status == "sent",
+            "provider_message_id": ticket.last_dispatch_message_id,
+            "correlation_id": corr,
+        }
 
     previous = ticket.status
     try:
         assert_transition(previous, "approved")
     except IllegalTicketTransition as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    ticket.ai_draft = response_text
-    corr = (ticket.event_metadata or {}).get("correlation_id")
+    ticket.ai_draft = enrich_draft_for_reviewer(response_text, ticket.pii_report or [])
     ticket.status = "approved"
     await write_audit(
         session,
@@ -382,13 +352,34 @@ async def approve_ticket(
         previous_state={"status": previous},
         new_state={"status": "approved"},
     )
+    try:
+        assert_transition("approved", "sending")
+    except IllegalTicketTransition as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     ticket.status = "sending"
-    notification_sent = await _dispatch_email_resolution(session, ticket=ticket, user=user, response_text=response_text)
-    ticket.status = "sent" if notification_sent else "failed"
-    # FIX: actually record when the ticket was resolved (was missing before)
-    ticket.resolved_at = datetime.now(timezone.utc)
-    ticket.resolved_by = user.id
-    if ticket.ai_draft:
+    recipient = await _resolve_recipient_or_400(session, ticket)
+    config = await session.scalar(select(TenantConfig).where(TenantConfig.tenant_id == ticket.tenant_id))
+    outcome = await dispatch_ticket_email(
+        session, ticket=ticket, user=user, response_text=response_text, recipient=recipient, tenant_config=config
+    )
+    if outcome.skipped_duplicate:
+        await session.commit()
+        return {
+            "ticket_id": ticket.id,
+            "status": ticket.status,
+            "action": "dispatch_skipped_duplicate",
+            "notification_sent": ticket.status == "sent",
+            "correlation_id": corr,
+        }
+    try:
+        assert_transition("sending", outcome.status)
+    except IllegalTicketTransition as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    ticket.status = outcome.status
+    notification_sent = outcome.status == "sent"
+    if notification_sent:
+        ticket.resolved_at = datetime.now(timezone.utc)
+        ticket.resolved_by = user.id
         session.add(
             RLHFSignal(
                 tenant_id=ticket.tenant_id,
@@ -405,17 +396,27 @@ async def approve_ticket(
         event_type="hitl.approved",
         previous_status=previous,
         new_status=ticket.status,
-        metadata={"notification_channel": "email", "notification_sent": notification_sent, "dispatch_status": ticket.status},
+        metadata={
+            "notification_channel": "email",
+            "notification_sent": notification_sent,
+            "dispatch_status": ticket.status,
+            "provider_message_id": outcome.message_id,
+        },
     )
     await write_audit(
         session,
         tenant_id=ticket.tenant_id,
         user_id=user.id,
-        action="ticket.dispatch",
+        action="ticket.send",
         resource_type="ticket",
         resource_id=ticket.id,
         correlation_id=corr,
-        new_state={"status": ticket.status, "sent": notification_sent},
+        new_state={
+            "status": ticket.status,
+            "sent": notification_sent,
+            "provider_message_id": outcome.message_id,
+            "error": outcome.error,
+        },
     )
     await session.commit()
     await manager.broadcast(ticket.tenant_id, {"type": "ticket_updated", "ticket": ticket_to_dict(ticket)})
@@ -423,8 +424,9 @@ async def approve_ticket(
         "ticket_id": ticket.id,
         "status": ticket.status,
         "action": "dispatched",
-        "rlhf_signal": "positive",
+        "rlhf_signal": "positive" if notification_sent else None,
         "notification_sent": notification_sent,
+        "provider_message_id": outcome.message_id,
         "correlation_id": corr,
     }
 
@@ -439,12 +441,21 @@ async def edit_ticket(
     ticket = await _get_scoped_ticket(session, user, ticket_id)
     original = body.original_draft or ticket.ai_draft or ""
     previous = ticket.status
-    ticket.ai_draft = body.edited_draft
-    notification_sent = await _dispatch_email_resolution(session, ticket=ticket, user=user, response_text=body.edited_draft)
-    ticket.status = "resolved"
-    # FIX: actually record resolution time
-    ticket.resolved_at = datetime.now(timezone.utc)
-    ticket.resolved_by = user.id
+    ticket.ai_draft = enrich_draft_for_reviewer(body.edited_draft, ticket.pii_report or [])
+    from services.audit_log import write_audit
+
+    corr = (ticket.event_metadata or {}).get("correlation_id")
+    await write_audit(
+        session,
+        tenant_id=ticket.tenant_id,
+        user_id=user.id,
+        action="ticket.edited",
+        resource_type="ticket",
+        resource_id=ticket.id,
+        correlation_id=corr,
+        previous_state={"draft": original[:200]},
+        new_state={"draft": body.edited_draft[:200]},
+    )
     session.add(
         RLHFSignal(
             tenant_id=ticket.tenant_id,
@@ -462,7 +473,7 @@ async def edit_ticket(
         event_type="hitl.edited",
         previous_status=previous,
         new_status=ticket.status,
-        metadata={"signal_type": body.signal_type, "notification_channel": "email", "notification_sent": notification_sent},
+        metadata={"signal_type": body.signal_type},
     )
     await session.commit()
     await manager.broadcast(ticket.tenant_id, {"type": "ticket_updated", "ticket": ticket_to_dict(ticket)})
@@ -565,6 +576,72 @@ async def create_handoff_link(
     else:
         link = f"{settings.FRONTEND_URL.rstrip('/')}/chat/{ticket.id}?handoff={token}"
     return {"ticket_id": ticket.id, "channel": body.channel, "expires_at": expires, "deep_link": link}
+
+
+@router.get("/tickets/{ticket_id}/original-message")
+async def view_original_complaint(
+    ticket_id: str,
+    user: Annotated[User, Depends(require_roles("tenant_admin", "manager", "support_agent", "qa_reviewer"))],
+    session: Annotated[AsyncSession, Depends(get_session)],
+):
+    ticket = await _get_scoped_ticket(session, user, ticket_id)
+    if not ticket.message_original_enc:
+        raise HTTPException(status_code=404, detail="Original message not retained")
+    from services.audit_log import write_audit
+
+    corr = (ticket.event_metadata or {}).get("correlation_id")
+    await write_audit(
+        session,
+        tenant_id=ticket.tenant_id,
+        user_id=user.id,
+        action="ticket.original_viewed",
+        resource_type="ticket",
+        resource_id=ticket.id,
+        correlation_id=corr,
+    )
+    await session.commit()
+    return {"ticket_id": ticket.id, "text": decrypt_original(ticket.message_original_enc)}
+
+
+@router.post("/tickets/{ticket_id}/reject")
+async def reject_ticket(
+    ticket_id: str,
+    user: Annotated[User, Depends(require_roles("tenant_admin", "manager", "support_agent", "qa_reviewer"))],
+    session: Annotated[AsyncSession, Depends(get_session)],
+):
+    ticket = await _get_scoped_ticket(session, user, ticket_id)
+    from services.audit_log import write_audit
+    from services.ticket_state import IllegalTicketTransition, assert_transition
+
+    previous = ticket.status
+    try:
+        assert_transition(previous, "rejected")
+    except IllegalTicketTransition as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    ticket.status = "rejected"
+    corr = (ticket.event_metadata or {}).get("correlation_id")
+    await write_audit(
+        session,
+        tenant_id=ticket.tenant_id,
+        user_id=user.id,
+        action="ticket.rejected",
+        resource_type="ticket",
+        resource_id=ticket.id,
+        correlation_id=corr,
+        previous_state={"status": previous},
+        new_state={"status": "rejected"},
+    )
+    _record_timeline(
+        session,
+        ticket=ticket,
+        actor=user,
+        event_type="hitl.rejected",
+        previous_status=previous,
+        new_status=ticket.status,
+    )
+    await session.commit()
+    await manager.broadcast(ticket.tenant_id, {"type": "ticket_updated", "ticket": ticket_to_dict(ticket)})
+    return {"ticket_id": ticket.id, "status": "rejected"}
 
 
 @router.post("/tickets/{ticket_id}/ignore")

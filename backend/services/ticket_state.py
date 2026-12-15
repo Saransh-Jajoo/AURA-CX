@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 ALLOWED_TRANSITIONS: dict[str, set[str]] = {
-    "new": {"in_progress", "escalated", "approved", "rejected"},
-    "in_progress": {"awaiting_reply", "escalated", "approved", "rejected"},
-    "awaiting_reply": {"in_progress", "approved", "rejected"},
+    "new": {"in_progress", "escalated", "approved", "rejected", "ignored"},
+    "in_progress": {"awaiting_reply", "escalated", "approved", "rejected", "ignored"},
+    "awaiting_reply": {"in_progress", "approved", "rejected", "ignored"},
     "approved": {"sending"},
     "sending": {"sent", "failed", "not_sent"},
     "failed": {"sending"},
